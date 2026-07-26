@@ -1,4 +1,4 @@
-<h1 align="center">cyberm4fia-firewall</h1>
+<h1 align="center">firewall</h1>
 
 <p align="center">
   <img src="https://img.shields.io/badge/mission-kernel%20level%20packet%20control-red?style=for-the-badge" alt="mission">
