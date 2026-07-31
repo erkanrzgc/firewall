@@ -206,4 +206,4 @@ follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+[MIT](LICENSE) © erkanrzgc
