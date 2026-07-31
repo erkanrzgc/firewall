@@ -1,0 +1,139 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/erkanrzgc/firewall/internal/policy"
+)
+
+func testPolicy(t *testing.T) *policy.Policy {
+	t.Helper()
+	p, err := policy.NewProfile(policy.ProfileServer, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func openTestStore(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(filepath.Join(t.TempDir(), "state.db"), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+func TestApplyConfirmAndIdempotency(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	expected := int64(0)
+	result, err := s.Apply(ctx, testPolicy(t), &expected, "request-1", "token-1", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Revision.Number != 1 || result.Revision.State != "pending" {
+		t.Fatalf("unexpected revision: %+v", result.Revision)
+	}
+	repeated, err := s.Apply(ctx, testPolicy(t), &expected, "request-1", "ignored-token", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !repeated.Existing || repeated.Revision.Number != 1 {
+		t.Fatalf("idempotency failed: %+v", repeated)
+	}
+	confirmed, err := s.Confirm(ctx, "token-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if confirmed.State != "confirmed" {
+		t.Fatalf("expected confirmed state: %+v", confirmed)
+	}
+	status, err := s.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.ActiveRevision != 1 || status.LastKnownGoodRevision != 1 || status.PendingConfirmation {
+		t.Fatalf("unexpected status: %+v", status)
+	}
+}
+
+func TestExpectedRevisionAndTimeoutRollback(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	wrong := int64(4)
+	if _, err := s.Apply(ctx, testPolicy(t), &wrong, "request-1", "token", time.Minute); !errors.Is(err, ErrRevisionConflict) {
+		t.Fatalf("expected revision conflict, got %v", err)
+	}
+	expected := int64(0)
+	if _, err := s.Apply(ctx, testPolicy(t), &expected, "request-2", "token", time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	rolledBack, err := s.ReconcileExpired(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rolledBack {
+		t.Fatal("expected timeout rollback")
+	}
+	status, err := s.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.ActiveRevision != 0 {
+		t.Fatalf("expected no active revision, got %+v", status)
+	}
+}
+
+func TestBoundedEventPruning(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "state.db"), Options{
+		RetentionAge: time.Hour, RetentionBytes: 300,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for i := 0; i < 5; i++ {
+		if err := s.AddEvent(ctx, "test", "info", 0, map[string]string{"value": "0123456789"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	events, err := s.Events(ctx, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) >= 5 {
+		t.Fatalf("expected event budget to prune old rows, got %d", len(events))
+	}
+	if len(events) == 0 {
+		t.Fatal("event pruning removed the entire bounded tail")
+	}
+}
+
+func TestDatabasePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows uses service ACLs rather than POSIX mode bits")
+	}
+	path := filepath.Join(t.TempDir(), "state.db")
+	s, err := Open(path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("database mode is %o, want 600", mode)
+	}
+}

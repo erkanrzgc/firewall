@@ -1,0 +1,85 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/erkanrzgc/firewall/internal/policy"
+	"github.com/erkanrzgc/firewall/internal/store"
+	"gopkg.in/yaml.v3"
+)
+
+func TestPolicyApplyConfirmWorkflow(t *testing.T) {
+	directory := t.TempDir()
+	statePath := filepath.Join(directory, "state.db")
+	policyPath := filepath.Join(directory, "policy.yaml")
+	p, err := policy.NewProfile(policy.ProfileWorkstation, "cli-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := yaml.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(policyPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), []string{
+		"--output=json", "--state=" + statePath, "policy", "apply",
+		"--expected-revision=0", "--idempotency-key=cli-test-1", policyPath,
+	}, &stdout, &stderr)
+	if code != ExitOK {
+		t.Fatalf("apply exit %d: %s", code, stderr.String())
+	}
+	var applied store.ApplyResult
+	if err := json.Unmarshal(stdout.Bytes(), &applied); err != nil {
+		t.Fatal(err)
+	}
+	if applied.Revision.Number != 1 || applied.Revision.ConfirmationToken == "" {
+		t.Fatalf("unexpected apply result: %+v", applied)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = Run(context.Background(), []string{
+		"--output=json", "--state=" + statePath, "policy", "confirm",
+		applied.Revision.ConfirmationToken,
+	}, &stdout, &stderr)
+	if code != ExitOK {
+		t.Fatalf("confirm exit %d: %s", code, stderr.String())
+	}
+	var revision store.Revision
+	if err := json.Unmarshal(stdout.Bytes(), &revision); err != nil {
+		t.Fatal(err)
+	}
+	if revision.State != "confirmed" {
+		t.Fatalf("unexpected confirmed revision: %+v", revision)
+	}
+}
+
+func TestRejectsUnsupportedEnforcementMode(t *testing.T) {
+	directory := t.TempDir()
+	policyPath := filepath.Join(directory, "policy.yaml")
+	p, err := policy.NewProfile(policy.ProfileServer, "native-not-ready")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Spec.Mode = policy.ModeAuthoritative
+	data, _ := yaml.Marshal(p)
+	if err := os.WriteFile(policyPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), []string{
+		"--state=" + filepath.Join(directory, "state.db"), "policy", "validate", policyPath,
+	}, &stdout, &stderr)
+	if code != ExitValidation {
+		t.Fatalf("validation exit %d, want %d; stdout=%s stderr=%s", code, ExitValidation, stdout.String(), stderr.String())
+	}
+}

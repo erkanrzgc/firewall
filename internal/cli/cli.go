@@ -1,0 +1,662 @@
+// Package cli implements the stable command-line interface.
+package cli
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/erkanrzgc/firewall/internal/discovery"
+	"github.com/erkanrzgc/firewall/internal/enforcer"
+	"github.com/erkanrzgc/firewall/internal/policy"
+	"github.com/erkanrzgc/firewall/internal/service"
+	"github.com/erkanrzgc/firewall/internal/store"
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	ExitOK           = 0
+	ExitInvalidInput = 2
+	ExitValidation   = 3
+	ExitConflict     = 4
+	ExitUnavailable  = 5
+	ExitPermission   = 6
+	ExitInternal     = 10
+)
+
+const Version = "0.1.0-dev"
+
+type CLI struct {
+	stdout io.Writer
+	stderr io.Writer
+	format string
+	state  string
+}
+
+func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	c := &CLI{stdout: stdout, stderr: stderr, format: "table", state: defaultStatePath()}
+	remaining, err := c.globalFlags(args)
+	if err != nil {
+		return c.fail(ExitInvalidInput, err)
+	}
+	if len(remaining) == 0 {
+		c.usage()
+		return ExitInvalidInput
+	}
+	switch remaining[0] {
+	case "version":
+		return c.write(map[string]string{"version": Version}, "version\t"+Version)
+	case "doctor":
+		return c.doctor(ctx)
+	case "status":
+		return c.status(ctx)
+	case "capabilities":
+		return c.capabilities(ctx)
+	case "policy":
+		return c.policy(ctx, remaining[1:])
+	case "events":
+		return c.events(ctx, remaining[1:])
+	case "inspect":
+		return c.inspect(ctx, remaining[1:])
+	case "scan":
+		return c.scan(ctx, remaining[1:])
+	case "ui":
+		return c.ui(ctx, remaining[1:])
+	case "help", "-h", "--help":
+		c.usage()
+		return ExitOK
+	default:
+		return c.fail(ExitInvalidInput, fmt.Errorf("unknown command %q", remaining[0]))
+	}
+}
+
+func (c *CLI) globalFlags(args []string) ([]string, error) {
+	for len(args) > 0 {
+		value := args[0]
+		if value == "--" {
+			return args[1:], nil
+		}
+		if !strings.HasPrefix(value, "--") {
+			break
+		}
+		switch {
+		case value == "--output" && len(args) > 1:
+			c.format, args = args[1], args[2:]
+		case strings.HasPrefix(value, "--output="):
+			c.format, args = strings.TrimPrefix(value, "--output="), args[1:]
+		case value == "--state" && len(args) > 1:
+			c.state, args = args[1], args[2:]
+		case strings.HasPrefix(value, "--state="):
+			c.state, args = strings.TrimPrefix(value, "--state="), args[1:]
+		default:
+			return nil, fmt.Errorf("unknown or incomplete global flag %q", value)
+		}
+	}
+	switch c.format {
+	case "table", "json", "yaml":
+	default:
+		return nil, fmt.Errorf("output must be table, json, or yaml")
+	}
+	return args, nil
+}
+
+func (c *CLI) doctor(ctx context.Context) int {
+	type check struct {
+		Name    string `json:"name" yaml:"name"`
+		OK      bool   `json:"ok" yaml:"ok"`
+		Details string `json:"details" yaml:"details"`
+	}
+	checks := []check{
+		{Name: "platform", OK: runtime.GOOS == "linux" || runtime.GOOS == "windows", Details: runtime.GOOS + "/" + runtime.GOARCH},
+		{Name: "audit backend", OK: true, Details: "available"},
+	}
+	if runtime.GOOS == "linux" {
+		_, nftErr := exec.LookPath("nft")
+		_, cgroupErr := os.Stat("/sys/fs/cgroup/cgroup.controllers")
+		checks = append(checks,
+			check{Name: "nftables", OK: nftErr == nil, Details: detail(nftErr, "nft found")},
+			check{Name: "cgroup v2", OK: cgroupErr == nil, Details: detail(cgroupErr, "unified hierarchy detected")},
+		)
+	}
+	s, err := c.openStore()
+	checks = append(checks, check{Name: "state store", OK: err == nil, Details: detail(err, c.state)})
+	if err == nil {
+		_ = s.Close()
+	}
+	failed := false
+	for _, item := range checks {
+		if !item.OK {
+			failed = true
+		}
+	}
+	lines := []string{"CHECK\tOK\tDETAILS"}
+	for _, item := range checks {
+		lines = append(lines, fmt.Sprintf("%s\t%t\t%s", item.Name, item.OK, item.Details))
+	}
+	code := c.write(checks, strings.Join(lines, "\n"))
+	if code == ExitOK && failed {
+		return ExitUnavailable
+	}
+	_ = ctx
+	return code
+}
+
+func (c *CLI) capabilities(ctx context.Context) int {
+	caps := (enforcer.Audit{}).Capabilities(ctx)
+	lines := []string{
+		"FIELD\tVALUE",
+		"platform\t" + caps.Platform,
+		"architecture\t" + caps.Architecture,
+		"enforcement\t" + caps.Enforcement,
+		"modes\taudit",
+	}
+	names := make([]string, 0, len(caps.Features))
+	for name := range caps.Features {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		lines = append(lines, fmt.Sprintf("feature.%s\t%t", name, caps.Features[name]))
+	}
+	return c.write(caps, strings.Join(lines, "\n"))
+}
+
+func (c *CLI) status(ctx context.Context) int {
+	s, err := c.openStore()
+	if err != nil {
+		return c.errorCode(err)
+	}
+	defer s.Close()
+	_, _ = s.ReconcileExpired(ctx)
+	status, err := s.Status(ctx)
+	if err != nil {
+		return c.errorCode(err)
+	}
+	human := fmt.Sprintf("FIELD\tVALUE\nactive revision\t%d\nlast known good\t%d\npending confirmation\t%t",
+		status.ActiveRevision, status.LastKnownGoodRevision, status.PendingConfirmation)
+	if status.ConfirmationBy != nil {
+		human += "\nconfirmation by\t" + status.ConfirmationBy.Format(time.RFC3339)
+	}
+	return c.write(status, human)
+}
+
+func (c *CLI) policy(ctx context.Context, args []string) int {
+	if len(args) == 0 {
+		return c.fail(ExitInvalidInput, fmt.Errorf("policy subcommand is required"))
+	}
+	switch args[0] {
+	case "init":
+		return c.policyInit(args[1:])
+	case "validate":
+		if len(args) != 2 {
+			return c.fail(ExitInvalidInput, fmt.Errorf("usage: policy validate FILE"))
+		}
+		p, err := loadPolicy(args[1])
+		if err != nil {
+			return c.errorCode(err)
+		}
+		caps := (enforcer.Audit{}).Capabilities(ctx)
+		if err := policy.Validate(p, &caps); err != nil {
+			return c.errorCode(err)
+		}
+		_, hash, _ := policy.Canonical(p)
+		return c.write(map[string]any{"valid": true, "hash": hash, "warnings": policy.ShadowWarnings(p)}, "valid\ttrue\nhash\t"+hash)
+	case "plan":
+		if len(args) != 2 {
+			return c.fail(ExitInvalidInput, fmt.Errorf("usage: policy plan FILE"))
+		}
+		return c.policyPlan(ctx, args[1])
+	case "apply":
+		return c.policyApply(ctx, args[1:])
+	case "confirm":
+		if len(args) != 2 {
+			return c.fail(ExitInvalidInput, fmt.Errorf("usage: policy confirm TOKEN"))
+		}
+		return c.policyConfirm(ctx, args[1])
+	case "rollback":
+		return c.policyRollback(ctx, args[1:])
+	case "export":
+		return c.policyExport(ctx, args[1:])
+	default:
+		return c.fail(ExitInvalidInput, fmt.Errorf("unknown policy subcommand %q", args[0]))
+	}
+}
+
+func (c *CLI) policyInit(args []string) int {
+	flags := flag.NewFlagSet("policy init", flag.ContinueOnError)
+	flags.SetOutput(c.stderr)
+	profile := flags.String("profile", "workstation", "server, workstation, or zero-trust")
+	name := flags.String("name", "local-host", "policy name")
+	if err := flags.Parse(args); err != nil {
+		return ExitInvalidInput
+	}
+	p, err := policy.NewProfile(policy.Profile(*profile), *name)
+	if err != nil {
+		return c.errorCode(err)
+	}
+	if err := policy.Validate(p, nil); err != nil {
+		return c.errorCode(err)
+	}
+	data, err := yaml.Marshal(p)
+	if err != nil {
+		return c.errorCode(err)
+	}
+	_, _ = c.stdout.Write(data)
+	return ExitOK
+}
+
+func (c *CLI) policyPlan(ctx context.Context, file string) int {
+	p, err := loadPolicy(file)
+	if err != nil {
+		return c.errorCode(err)
+	}
+	s, err := c.openStore()
+	if err != nil {
+		return c.errorCode(err)
+	}
+	defer s.Close()
+	svc := service.New(s, enforcer.Audit{})
+	plan, err := svc.Plan(ctx, p)
+	if err != nil {
+		return c.errorCode(err)
+	}
+	lines := []string{"CHANGE\tRULE\tPRECEDENCE"}
+	for _, change := range plan.Added {
+		lines = append(lines, fmt.Sprintf("add\t%s\t%d", change.ID, change.Precedence))
+	}
+	for _, change := range plan.Changed {
+		lines = append(lines, fmt.Sprintf("change\t%s\t%d", change.ID, change.Precedence))
+	}
+	for _, change := range plan.Removed {
+		lines = append(lines, fmt.Sprintf("remove\t%s\t%d", change.ID, change.Precedence))
+	}
+	for _, warning := range plan.Warnings {
+		lines = append(lines, fmt.Sprintf("warning\t%s\t-", warning.Message))
+	}
+	if len(lines) == 1 {
+		lines = append(lines, "none\t-\t-")
+	}
+	human := strings.Join(lines, "\n")
+	return c.write(plan, human)
+}
+
+func (c *CLI) policyApply(ctx context.Context, args []string) int {
+	flags := flag.NewFlagSet("policy apply", flag.ContinueOnError)
+	flags.SetOutput(c.stderr)
+	expected := flags.Int64("expected-revision", -1, "active revision required for compare-and-swap")
+	key := flags.String("idempotency-key", "", "retry-safe request key")
+	timeout := flags.Duration("confirm-timeout", 120*time.Second, "automatic rollback deadline")
+	if err := flags.Parse(args); err != nil {
+		return ExitInvalidInput
+	}
+	if flags.NArg() != 1 {
+		return c.fail(ExitInvalidInput, fmt.Errorf("usage: policy apply [FLAGS] FILE"))
+	}
+	p, err := loadPolicy(flags.Arg(0))
+	if err != nil {
+		return c.errorCode(err)
+	}
+	s, err := c.openStore()
+	if err != nil {
+		return c.errorCode(err)
+	}
+	defer s.Close()
+	var expectedPtr *int64
+	if *expected >= 0 {
+		expectedPtr = expected
+	}
+	result, err := service.New(s, enforcer.Audit{}).Apply(ctx, service.ApplyRequest{
+		Policy: p, ExpectedRevision: expectedPtr, IdempotencyKey: *key, ConfirmTimeout: *timeout,
+	})
+	if err != nil {
+		return c.errorCode(err)
+	}
+	deadline := ""
+	if result.Revision.ConfirmationBy != nil {
+		deadline = result.Revision.ConfirmationBy.Format(time.RFC3339)
+	}
+	human := fmt.Sprintf("revision\t%d\nstate\t%s\nhash\t%s\nidempotency key\t%s\nconfirmation token\t%s\nconfirmation by\t%s",
+		result.Revision.Number, result.Revision.State, result.Revision.Hash,
+		result.IdempotencyKey, result.Revision.ConfirmationToken, deadline)
+	return c.write(result, human)
+}
+
+func (c *CLI) policyConfirm(ctx context.Context, token string) int {
+	s, err := c.openStore()
+	if err != nil {
+		return c.errorCode(err)
+	}
+	defer s.Close()
+	revision, err := service.New(s, enforcer.Audit{}).Confirm(ctx, token)
+	if err != nil {
+		return c.errorCode(err)
+	}
+	return c.write(revision, fmt.Sprintf("revision\t%d\nstate\tconfirmed", revision.Number))
+}
+
+func (c *CLI) policyRollback(ctx context.Context, args []string) int {
+	flags := flag.NewFlagSet("policy rollback", flag.ContinueOnError)
+	flags.SetOutput(c.stderr)
+	reason := flags.String("reason", "manual rollback", "audit reason")
+	if err := flags.Parse(args); err != nil {
+		return ExitInvalidInput
+	}
+	s, err := c.openStore()
+	if err != nil {
+		return c.errorCode(err)
+	}
+	defer s.Close()
+	target, err := service.New(s, enforcer.Audit{}).Rollback(ctx, *reason)
+	if err != nil {
+		return c.errorCode(err)
+	}
+	return c.write(map[string]any{"rolledBack": true, "activeRevision": target}, fmt.Sprintf("rolled back\ttrue\nactive revision\t%d", target))
+}
+
+func (c *CLI) policyExport(ctx context.Context, args []string) int {
+	flags := flag.NewFlagSet("policy export", flag.ContinueOnError)
+	flags.SetOutput(c.stderr)
+	revisionNumber := flags.Int64("revision", 0, "revision number; default active")
+	if err := flags.Parse(args); err != nil {
+		return ExitInvalidInput
+	}
+	s, err := c.openStore()
+	if err != nil {
+		return c.errorCode(err)
+	}
+	defer s.Close()
+	var revision *store.Revision
+	if *revisionNumber > 0 {
+		revision, err = s.Revision(ctx, *revisionNumber)
+	} else {
+		revision, err = s.ActivePolicy(ctx)
+	}
+	if err != nil {
+		return c.errorCode(err)
+	}
+	if c.format == "table" {
+		data, marshalErr := yaml.Marshal(revision.Policy)
+		if marshalErr != nil {
+			return c.errorCode(marshalErr)
+		}
+		_, _ = c.stdout.Write(data)
+		return ExitOK
+	}
+	return c.write(revision.Policy, policyHuman(revision.Policy))
+}
+
+func (c *CLI) events(ctx context.Context, args []string) int {
+	if len(args) == 0 || args[0] != "tail" {
+		return c.fail(ExitInvalidInput, fmt.Errorf("usage: events tail [--after ID] [--limit N]"))
+	}
+	flags := flag.NewFlagSet("events tail", flag.ContinueOnError)
+	flags.SetOutput(c.stderr)
+	after := flags.Int64("after", 0, "return events after ID")
+	limit := flags.Int("limit", 100, "maximum events (max 1000)")
+	if err := flags.Parse(args[1:]); err != nil {
+		return ExitInvalidInput
+	}
+	s, err := c.openStore()
+	if err != nil {
+		return c.errorCode(err)
+	}
+	defer s.Close()
+	events, err := s.Events(ctx, *after, *limit)
+	if err != nil {
+		return c.errorCode(err)
+	}
+	lines := []string{"ID\tTIME\tSEVERITY\tKIND\tREVISION"}
+	for _, event := range events {
+		lines = append(lines, fmt.Sprintf("%d\t%s\t%s\t%s\t%d", event.ID, event.Time.Format(time.RFC3339), event.Severity, event.Kind, event.Revision))
+	}
+	return c.write(events, strings.Join(lines, "\n"))
+}
+
+func (c *CLI) inspect(ctx context.Context, args []string) int {
+	if len(args) == 0 {
+		return c.fail(ExitInvalidInput, fmt.Errorf("usage: inspect ports|packets"))
+	}
+	switch args[0] {
+	case "ports":
+		flags := flag.NewFlagSet("inspect ports", flag.ContinueOnError)
+		flags.SetOutput(c.stderr)
+		listening := flags.Bool("listening", false, "only listening TCP and unconnected UDP sockets")
+		processes := flags.Bool("processes", false, "resolve socket owner when permitted")
+		limit := flags.Int("limit", 10000, "maximum sockets")
+		if err := flags.Parse(args[1:]); err != nil {
+			return ExitInvalidInput
+		}
+		sockets, err := discovery.Inventory(discovery.PortOptions{ListeningOnly: *listening, WithProcess: *processes, Limit: *limit})
+		if err != nil {
+			return c.errorCode(err)
+		}
+		lines := []string{"PROTO\tLOCAL\tREMOTE\tSTATE\tPROCESS"}
+		for _, socket := range sockets {
+			process := socket.Process
+			if socket.PID > 0 {
+				process += "(" + strconv.Itoa(socket.PID) + ")"
+			}
+			lines = append(lines, fmt.Sprintf("%s\t%s\t%s\t%s\t%s", socket.Protocol,
+				hostPort(socket.LocalAddress, socket.LocalPort), hostPort(socket.RemoteAddress, socket.RemotePort), socket.State, process))
+		}
+		return c.write(sockets, strings.Join(lines, "\n"))
+	case "packets":
+		flags := flag.NewFlagSet("inspect packets", flag.ContinueOnError)
+		flags.SetOutput(c.stderr)
+		iface := flags.String("interface", "", "capture interface; default all")
+		count := flags.Int("count", 100, "metadata records (max 10000)")
+		duration := flags.Duration("duration", 30*time.Second, "capture deadline")
+		if err := flags.Parse(args[1:]); err != nil {
+			return ExitInvalidInput
+		}
+		var packets []discovery.Packet
+		err := discovery.Capture(ctx, discovery.CaptureOptions{Interface: *iface, Count: *count, Duration: *duration}, func(packet discovery.Packet) error {
+			packets = append(packets, packet)
+			if c.format == "table" {
+				_, _ = fmt.Fprintf(c.stdout, "%s\t%s\t%s\t%s\t%s\t%d\n", packet.Time.Format(time.RFC3339Nano), packet.Interface,
+					hostPort(packet.Source, packet.SourcePort), hostPort(packet.Destination, packet.DestPort), packet.Protocol, packet.Length)
+			}
+			return nil
+		})
+		if err != nil {
+			return c.errorCode(err)
+		}
+		if c.format == "table" {
+			return ExitOK
+		}
+		return c.write(packets, "")
+	default:
+		return c.fail(ExitInvalidInput, fmt.Errorf("unknown inspect subcommand %q", args[0]))
+	}
+}
+
+func (c *CLI) scan(ctx context.Context, args []string) int {
+	flags := flag.NewFlagSet("scan", flag.ContinueOnError)
+	flags.SetOutput(c.stderr)
+	target := flags.String("target", "", "single host name or IP")
+	portSpec := flags.String("ports", "", "comma-separated TCP ports/ranges (max 1024)")
+	timeout := flags.Duration("timeout", 750*time.Millisecond, "per-port timeout (max 5s)")
+	concurrency := flags.Int("concurrency", 64, "parallel connects (max 128)")
+	showClosed := flags.Bool("show-closed", false, "include closed/filtered results")
+	if err := flags.Parse(args); err != nil {
+		return ExitInvalidInput
+	}
+	ports, err := discovery.ParsePorts(*portSpec)
+	if err != nil {
+		return c.errorCode(err)
+	}
+	results, err := discovery.ConnectScan(ctx, discovery.ScanOptions{Target: *target, Ports: ports, Timeout: *timeout, Concurrency: *concurrency})
+	if err != nil {
+		return c.errorCode(err)
+	}
+	if !*showClosed {
+		filtered := results[:0]
+		for _, result := range results {
+			if result.State == "open" {
+				filtered = append(filtered, result)
+			}
+		}
+		results = filtered
+	}
+	lines := []string{"ADDRESS\tPORT\tSTATE\tLATENCY"}
+	for _, result := range results {
+		lines = append(lines, fmt.Sprintf("%s\t%d/tcp\t%s\t%s", result.Address, result.Port, result.State, result.Latency.Round(time.Microsecond)))
+	}
+	return c.write(results, strings.Join(lines, "\n"))
+}
+
+func (c *CLI) ui(ctx context.Context, args []string) int {
+	flags := flag.NewFlagSet("ui", flag.ContinueOnError)
+	flags.SetOutput(c.stderr)
+	binary := flags.String("binary", "firewall-web", "local console binary")
+	if err := flags.Parse(args); err != nil {
+		return ExitInvalidInput
+	}
+	path, err := exec.LookPath(*binary)
+	if err != nil {
+		return c.fail(ExitUnavailable, fmt.Errorf("find firewall-web: %w", err))
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return c.errorCode(err)
+	}
+	command := exec.CommandContext(ctx, path, "--state", c.state)
+	command.Env = append(os.Environ(), "FIREWALL_WEB_BOOTSTRAP_TOKEN="+hex.EncodeToString(raw))
+	command.Stdout = c.stdout
+	command.Stderr = c.stderr
+	command.Stdin = os.Stdin
+	if err := command.Run(); err != nil {
+		return c.errorCode(err)
+	}
+	return ExitOK
+}
+
+func (c *CLI) openStore() (*store.Store, error) {
+	return store.Open(c.state, store.Options{})
+}
+
+func (c *CLI) write(value any, table string) int {
+	switch c.format {
+	case "json":
+		encoder := json.NewEncoder(c.stdout)
+		encoder.SetIndent("", "  ")
+		if err := encoder.Encode(value); err != nil {
+			return c.fail(ExitInternal, err)
+		}
+	case "yaml":
+		data, err := yaml.Marshal(value)
+		if err != nil {
+			return c.fail(ExitInternal, err)
+		}
+		if _, err := c.stdout.Write(data); err != nil {
+			return c.fail(ExitInternal, err)
+		}
+	default:
+		writer := tabwriter.NewWriter(c.stdout, 0, 4, 2, ' ', 0)
+		_, _ = fmt.Fprintln(writer, table)
+		_ = writer.Flush()
+	}
+	return ExitOK
+}
+
+func (c *CLI) errorCode(err error) int {
+	var validation *policy.ValidationError
+	switch {
+	case errors.As(err, &validation):
+		if c.format == "json" || c.format == "yaml" {
+			_ = c.write(validation, "")
+		}
+		return c.fail(ExitValidation, err)
+	case errors.Is(err, store.ErrRevisionConflict):
+		return c.fail(ExitConflict, err)
+	case errors.Is(err, os.ErrPermission):
+		return c.fail(ExitPermission, err)
+	case errors.Is(err, store.ErrNoActivePolicy), errors.Is(err, store.ErrNoPendingApply):
+		return c.fail(ExitUnavailable, err)
+	default:
+		return c.fail(ExitInternal, err)
+	}
+}
+
+func (c *CLI) fail(code int, err error) int {
+	_, _ = fmt.Fprintln(c.stderr, "error:", err)
+	return code
+}
+
+func (c *CLI) usage() {
+	_, _ = fmt.Fprintln(c.stdout, `Usage: firewall-cli [--output table|json|yaml] [--state PATH] COMMAND
+
+Commands:
+  doctor                         Check runtime prerequisites
+  status                         Show revision and confirmation state
+  capabilities                   Show probed platform capabilities
+  policy init|validate|plan      Create and inspect typed policies
+  policy apply|confirm|rollback  Safely change revision state
+  policy export                  Export the active or selected revision
+  events tail                    Read bounded audit events
+  inspect ports                  List local TCP/UDP sockets
+  inspect packets                Capture packet metadata only (Linux)
+  scan                           Bounded TCP connect scan of one target
+  ui                             Start the optional local console (if built)
+  version                        Print version`)
+}
+
+func loadPolicy(path string) (*policy.Policy, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return policy.Parse(data)
+}
+
+func defaultStatePath() string {
+	if value := os.Getenv("FIREWALL_STATE_DB"); value != "" {
+		return value
+	}
+	if value := os.Getenv("XDG_STATE_HOME"); value != "" {
+		return filepath.Join(value, "firewall", "state.db")
+	}
+	home, err := os.UserHomeDir()
+	if err == nil {
+		return filepath.Join(home, ".local", "state", "firewall", "state.db")
+	}
+	return filepath.Join(os.TempDir(), "firewall-state.db")
+}
+
+func detail(err error, success string) string {
+	if err != nil {
+		return err.Error()
+	}
+	return success
+}
+
+func hostPort(host string, port uint16) string {
+	if host == "" {
+		return ""
+	}
+	if port == 0 {
+		return host
+	}
+	if strings.Contains(host, ":") {
+		return "[" + host + "]:" + strconv.Itoa(int(port))
+	}
+	return host + ":" + strconv.Itoa(int(port))
+}
+
+func policyHuman(p policy.Policy) string {
+	return fmt.Sprintf("name\t%s\nmode\t%s\nprofile\t%s\nrules\t%d", p.Metadata.Name, p.Spec.Mode, p.Spec.Profile, len(p.Spec.Rules))
+}
