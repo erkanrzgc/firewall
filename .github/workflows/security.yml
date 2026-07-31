@@ -33,6 +33,8 @@ jobs:
           fetch-depth: 0
       - name: Scan secrets
         uses: gitleaks/gitleaks-action@dcedce43c6f43de0b836d1fe38946645c9c638dc # v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   sbom:
     if: github.event_name != 'pull_request'
