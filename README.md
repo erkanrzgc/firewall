@@ -1,4 +1,10 @@
+<div align="center">
+
 # Firewall
+
+**Policy-driven, auditable host security for Linux and Windows**
+
+CLI-first audit and control-plane foundation, written in Go.
 
 [![CI](https://github.com/erkanrzgc/firewall/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/erkanrzgc/firewall/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/erkanrzgc/firewall/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/erkanrzgc/firewall/actions/workflows/codeql.yml)
@@ -7,84 +13,87 @@
 [![MIT License](https://img.shields.io/github/license/erkanrzgc/firewall)](LICENSE)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support-ff5e5b?logo=ko-fi&logoColor=white)](https://ko-fi.com/erkanrzgc)
 
-> Pre-release engineering foundation for a policy-driven, auditable host firewall.
+[Overview](#overview) ·
+[Capabilities](#capabilities) ·
+[Quick start](#quick-start) ·
+[Network visibility](#network-visibility) ·
+[Security](#security-model) ·
+[Roadmap](#roadmap)
 
-The repository is being rebuilt in Go. The current `v0.1.0-dev` tree ships a
-CLI-first **audit/control plane**: strict typed policies, deterministic planning,
-revision history, confirmation timeouts, bounded audit events, a loopback-only
-local console, TCP/UDP socket inventory, bounded TCP connect scanning, and
-metadata-only packet observation on Linux.
+</div>
 
-It does **not** yet enforce policy with nftables or Windows Filtering Platform.
-The audit backend rejects `additive` and `authoritative` policy modes instead of
-silently pretending to enforce them.
+> [!IMPORTANT]
+> `v0.1.0-dev` is a pre-release engineering foundation. It validates, plans,
+> audits, and observes, but does **not** yet enforce policy with nftables or
+> Windows Filtering Platform. Do not treat the current build as a complete
+> firewall.
 
-At this stage, “audit” means policy/revision operation auditing. Explicit packet
-inspection is available, but captured metadata is not yet correlated with policy
-rules or converted into allow suggestions.
+## Overview
 
-## Status
+Firewall is being rebuilt as a native, policy-driven host security system with
+clear privilege boundaries and no packet-by-packet userspace dependency.
+The current foundation provides:
 
-| Capability | Linux | Windows | Current state |
-|---|---:|---:|---|
-| Strict YAML/JSON policy validation | Yes | Yes | Implemented |
-| Deterministic hash, plan and shadow analysis | Yes | Yes | Implemented |
-| SQLite WAL revision/audit store | Yes | Yes | Implemented |
-| Confirm timeout and rollback state machine | Yes | Yes | Implemented for revision state |
-| TCP/UDP local socket inventory | Yes | No | Linux `/proc` implementation |
-| Metadata-only packet observation | Yes | No | Requires root or `CAP_NET_RAW` |
-| Bounded TCP connect scan | Yes | Yes | One target, at most 1,024 ports |
-| Local web console | Yes | Yes | Audit mode; loopback and single-use token |
-| nftables enforcement | No | N/A | Planned; not shipped |
-| WFP enforcement | N/A | No | Planned; not shipped |
-| eBPF/XDP/tc and Kubernetes integration | No | No | Planned; not shipped |
+- **Typed policy** — strict YAML/JSON parsing, stable rule IDs, capability
+  validation, deterministic hashes, diffs, and shadow analysis.
+- **Auditable state** — SQLite WAL revisions, compare-and-swap updates,
+  idempotency keys, confirmation deadlines, and rollback state.
+- **Network visibility** — TCP/UDP socket inventory, bounded TCP connect
+  scanning, and metadata-only Linux packet observation.
+- **Local management** — a CLI-first workflow and an optional loopback-only web
+  console with a single-use bootstrap token.
+- **Honest capability reporting** — unsupported platform semantics fail
+  validation instead of being silently weakened.
 
-No pre-release binary should be treated as a complete firewall. The project will
-not publish a public `v0.1` release until its final product name and native
-enforcement safety gates are settled.
+The audit backend rejects `additive` and `authoritative` enforcement modes until
+their native backends exist. Packet metadata is not yet correlated with policy
+rules or automatically converted into allow suggestions.
 
-## Threat model
+## Capabilities
 
-The control plane treats policy files, local API requests, telemetry producers,
-and kernel state as untrusted inputs. It is designed around:
+| Capability | Linux | Windows | Notes |
+|---|:---:|:---:|---|
+| YAML/JSON policy validation | Available | Available | Strict schema and capability checks |
+| Deterministic plan and shadow analysis | Available | Available | Stable canonical hash and diff |
+| Revision and audit store | Available | Available | SQLite WAL with bounded retention |
+| Confirm timeout and rollback state | Available | Available | Revision state; no kernel enforcement yet |
+| TCP/UDP socket inventory | Available | — | Linux `/proc` implementation |
+| Packet metadata observation | Available | — | Requires root or `CAP_NET_RAW`; no payload capture |
+| Bounded TCP connect scan | Available | Available | One target and at most 1,024 ports |
+| Local web console | Available | Available | Audit mode; loopback-only and opt-in |
+| nftables enforcement | Planned | N/A | Native Linux backend |
+| WFP enforcement | N/A | Planned | Native Windows backend |
+| eBPF and Kubernetes integration | Planned | Planned | Post-foundation work |
 
-- strict schemas and capability failures instead of semantic downgrades;
-- compare-and-swap revisions and idempotency keys;
-- an explicit confirmation deadline (120 seconds by default);
-- payload-free, bounded observation and audit channels;
-- an unprivileged control/web plane and a future narrow typed enforcer;
-- ownership of only project-specific kernel objects.
+## Quick start
 
-The current audit backend provides no packet blocking. Root compromise, malicious
-kernel modules, firmware attacks, remote fleet management, TLS interception,
-domain-accurate filtering, gateway/NAT use, and custom Windows kernel callouts
-are outside the present scope. See [the complete threat model](docs/threat-model.md).
+### Build
 
-## Build
-
-The module requires a supported Go 1.25+ toolchain and recommends Go 1.26.5.
-Older compilers are rejected because their standard libraries contain known
-reachable vulnerabilities:
+A supported Go 1.25+ toolchain is required; Go 1.26.5 is recommended.
 
 ```sh
 go test ./...
+
 go build -o bin/firewall-cli ./cmd/firewall-cli
 go build -o bin/firewall-agent ./cmd/firewall-agent
 go build -o bin/firewall-enforcer ./cmd/firewall-enforcer
 go build -o bin/firewall-web ./cmd/firewall-web
 ```
 
-## CLI quickstart
+### Create and inspect a policy
 
-Create a safe audit policy and inspect its plan:
+Start with a safe audit policy:
 
 ```sh
-bin/firewall-cli policy init --profile workstation --name my-host > policy.yaml
+bin/firewall-cli policy init \
+  --profile workstation \
+  --name my-host > policy.yaml
+
 bin/firewall-cli policy validate policy.yaml
 bin/firewall-cli policy plan policy.yaml
 ```
 
-Apply creates a pending revision. Save the returned token and confirm before the
+Apply creates a pending revision. Confirm it with the returned token before the
 deadline:
 
 ```sh
@@ -98,80 +107,92 @@ bin/firewall-cli policy confirm CONFIRMATION_TOKEN
 ```
 
 Run `firewall-agent` against the same state database to reconcile expired pending
-applies continuously. Without the agent, `status` also reconciles an expired
-revision on its next invocation.
+applies continuously. Without the agent, the next `status` command performs the
+same reconciliation.
 
-Useful commands:
+### CLI map
 
-```text
-doctor
-status
-capabilities
-policy init|validate|plan|apply|confirm|rollback|export
-events tail
-inspect ports
-inspect packets
-scan
-ui
-```
+| Command | Purpose |
+|---|---|
+| `doctor` | Check the local runtime and dependencies |
+| `status` | Show policy and revision state |
+| `capabilities` | Report available platform features |
+| `policy init\|validate\|plan` | Create and inspect typed policies |
+| `policy apply\|confirm\|rollback\|export` | Manage policy revisions safely |
+| `events tail` | Read bounded audit events |
+| `inspect ports` | Inventory local TCP/UDP sockets |
+| `inspect packets` | Observe Linux packet metadata |
+| `scan` | Run a bounded TCP connect scan |
+| `ui` | Launch the optional local console |
 
-All read commands support `--output table|json|yaml`. `--state PATH` selects the
-SQLite database. The default is under the user's XDG/local state directory.
+Read commands support `--output table|json|yaml`. Use `--state PATH` to select
+the SQLite database; otherwise the platform's local state directory is used.
 
-### Network inspection
+## Network visibility
 
-Local TCP and UDP sockets:
+### Local ports
 
 ```sh
 bin/firewall-cli inspect ports --listening --processes
 ```
 
-Linux packet metadata (no payload is retained or printed):
+### Packet metadata
+
+Linux packet observation records headers and metadata only. Packet payloads are
+not retained or printed.
 
 ```sh
-sudo bin/firewall-cli inspect packets --interface eth0 --count 100 --duration 30s
+sudo bin/firewall-cli inspect packets \
+  --interface eth0 \
+  --count 100 \
+  --duration 30s
 ```
 
-A deliberately bounded, unprivileged TCP connect scan:
+### Bounded port scan
 
 ```sh
-bin/firewall-cli scan --target 192.0.2.10 --ports 22,80,443,8000-8010
+bin/firewall-cli scan \
+  --target 192.0.2.10 \
+  --ports 22,80,443,8000-8010
 ```
 
-The scan accepts one hostname/IP, at most 1,024 ports, at most 128 concurrent
-connections, and a maximum five-second per-port timeout. UDP inventory is
-supported; active UDP scanning is not, because a connect-style probe cannot
-reliably classify UDP ports.
+Scanning is deliberately constrained to one hostname or IP, 1,024 ports,
+128 concurrent connections, and a five-second maximum per-port timeout. UDP
+socket inventory is available, but active UDP scanning is not.
 
 ## Local web console
 
-Place both binaries on `PATH`, then run:
+The web console is disabled until explicitly launched:
 
 ```sh
 bin/firewall-cli ui --binary bin/firewall-web
 ```
 
-The web process binds only a random `127.0.0.1` port and prints a one-time
-bootstrap URL. It uses an HttpOnly/SameSite cookie, CSRF token, strict CSP,
-bounded bodies, bounded requests, no CDN assets, and no remote listener. It is
-off unless explicitly launched.
+It binds to a random `127.0.0.1` port and emits a one-time bootstrap URL.
+The server uses an HttpOnly/SameSite cookie, CSRF protection, a strict content
+security policy, bounded bodies and requests, and no CDN assets or remote
+listener.
 
-## Policy and API
+## Policy model and API
 
-- Example: [`examples/workstation-audit.yaml`](examples/workstation-audit.yaml)
-- JSON Schema: [`schema/policy-v1.schema.json`](schema/policy-v1.schema.json)
-- Protobuf contract: [`api/v1/firewall.proto`](api/v1/firewall.proto)
+| Resource | Description |
+|---|---|
+| [`examples/workstation-audit.yaml`](examples/workstation-audit.yaml) | Safe workstation audit example |
+| [`schema/policy-v1.schema.json`](schema/policy-v1.schema.json) | Policy v1 JSON Schema |
+| [`api/v1/firewall.proto`](api/v1/firewall.proto) | Intended local gRPC v1 contract |
+| [`docs/threat-model.md`](docs/threat-model.md) | Trust boundaries and security assumptions |
+| [`docs/roadmap.md`](docs/roadmap.md) | Delivery stages and platform direction |
 
-Rules have stable IDs and explicit precedence. Selectors cover direction, action,
-IPv4/IPv6, TCP/UDP/ICMP, CIDRs, port ranges, interfaces, conntrack states,
-logging/rate limits, and declared Linux/Windows workload identities. Unsupported
-identity or capability semantics are validation errors.
+Rules cover direction, action, IPv4/IPv6, TCP/UDP/ICMP, CIDRs, port ranges,
+interfaces, conntrack states, logging, rate limits, and declared Linux/Windows
+workload identities.
 
-The protobuf file defines the intended local gRPC v1 surface. Generated stubs,
+The Protobuf contract documents the intended local API. Generated stubs,
 Unix-socket/named-pipe authorization, and the gRPC server are not shipped yet.
 There is no remote TCP API.
 
-## Exit codes
+<details>
+<summary><strong>Stable CLI exit codes</strong></summary>
 
 | Code | Meaning |
 |---:|---|
@@ -179,35 +200,59 @@ There is no remote TCP API.
 | 2 | Invalid input or command usage |
 | 3 | Policy validation failure |
 | 4 | Revision conflict |
-| 5 | Capability/state unavailable |
+| 5 | Capability or state unavailable |
 | 6 | Permission denied |
-| 10 | Internal/runtime error |
+| 10 | Internal or runtime error |
 
-## Platform direction
+</details>
 
-The planned native Linux backend will own a dedicated `inet` nftables table,
-use atomic batches, keep last-known-good state in the kernel, and leave
-firewalld/UFW/foreign nftables objects alone. The planned Windows backend will
-use a dedicated WFP provider/sublayer and persistent ALE filters without
-disabling Windows Defender Firewall.
+## Security model
 
-eBPF will be optional for XDP early drop, tc telemetry, and cgroup workload
-identity; it will not replace the stateful firewall. Kubernetes adapter and
-chainable policy meta-plugin work remains post-foundation. See
-[`docs/roadmap.md`](docs/roadmap.md).
+The control plane treats policy files, local API requests, telemetry producers,
+and kernel state as untrusted inputs. Its design centers on:
 
-## Domain filtering limitation
+- strict schemas and explicit capability failures;
+- compare-and-swap revisions and idempotent operations;
+- a 120-second default confirmation deadline;
+- payload-free, bounded observation and audit channels;
+- an unprivileged control/web plane and a narrow typed enforcer boundary;
+- ownership of project-specific kernel objects only.
 
-The project does not claim that resolving a domain to IP addresses blocks a
+Root compromise, malicious kernel modules, firmware attacks, remote fleet
+management, TLS interception, gateway/NAT use, and custom Windows kernel
+callouts are outside the current scope.
+
+Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+
+## Roadmap
+
+The planned Linux backend will own a dedicated `inet` nftables table, apply
+atomic batches, retain last-known-good state in the kernel, and leave
+firewalld/UFW and foreign nftables objects untouched.
+
+The planned Windows backend will use a dedicated WFP provider and sublayer with
+persistent ALE filters. It will not disable Windows Defender Firewall.
+
+Optional eBPF work will focus on XDP early drop, tc telemetry, and cgroup
+workload identity; it will not replace the stateful firewall. Kubernetes adapter
+and chainable policy meta-plugin work follows the native host backends.
+
+See the [project roadmap](docs/roadmap.md) for the staged plan.
+
+### Domain filtering limitation
+
+Resolving a domain to IP addresses is not equivalent to reliably blocking a
 website. DoH, DoQ, shared hosting/CDNs, changing DNS answers, and ECH make that
 claim unsafe. A future TTL-bound A/AAAA set module may be offered with explicit
 limitations; TLS interception is out of scope.
 
-## Security and contributing
+## Contributing
 
-Please read [SECURITY.md](SECURITY.md) before reporting a vulnerability and
-[CONTRIBUTING.md](CONTRIBUTING.md) before submitting a change. The project
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a change. This project
 follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
+
+If the project is useful to you, development can be supported through
+[Ko-fi](https://ko-fi.com/erkanrzgc).
 
 ## License
 
