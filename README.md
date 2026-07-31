@@ -1,5 +1,12 @@
 # Firewall
 
+[![CI](https://github.com/erkanrzgc/firewall/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/erkanrzgc/firewall/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/erkanrzgc/firewall/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/erkanrzgc/firewall/actions/workflows/codeql.yml)
+[![Security](https://github.com/erkanrzgc/firewall/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/erkanrzgc/firewall/actions/workflows/security.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/erkanrzgc/firewall/badge)](https://scorecard.dev/viewer/?uri=github.com/erkanrzgc/firewall)
+[![MIT License](https://img.shields.io/github/license/erkanrzgc/firewall)](LICENSE)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-Support-ff5e5b?logo=ko-fi&logoColor=white)](https://ko-fi.com/erkanrzgc)
+
 > Pre-release engineering foundation for a policy-driven, auditable host firewall.
 
 The repository is being rebuilt in Go. The current `v0.1.0-dev` tree ships a
@@ -15,8 +22,6 @@ silently pretending to enforce them.
 At this stage, “audit” means policy/revision operation auditing. Explicit packet
 inspection is available, but captured metadata is not yet correlated with policy
 rules or converted into allow suggestions.
-
-[![Ko-fi](https://img.shields.io/badge/Ko--fi-Support-ff5e5b?logo=ko-fi&logoColor=white)](https://ko-fi.com/erkanrzgc)
 
 ## Status
 
