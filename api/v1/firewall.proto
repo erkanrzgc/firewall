@@ -1,0 +1,231 @@
+syntax = "proto3";
+
+package firewall.v1;
+
+option go_package = "github.com/erkanrzgc/firewall/gen/firewall/v1;firewallv1";
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+
+service FirewallService {
+  rpc GetCapabilities(google.protobuf.Empty) returns (Capabilities);
+  rpc ValidatePolicy(ValidatePolicyRequest) returns (ValidatePolicyResponse);
+  rpc PlanPolicy(PlanPolicyRequest) returns (PlanPolicyResponse);
+  rpc ApplyPolicy(ApplyPolicyRequest) returns (ApplyPolicyResponse);
+  rpc ConfirmApply(ConfirmApplyRequest) returns (Revision);
+  rpc Rollback(RollbackRequest) returns (RollbackResponse);
+  rpc GetStatus(google.protobuf.Empty) returns (Status);
+  rpc GetDrift(google.protobuf.Empty) returns (Drift);
+  rpc GetPolicy(GetPolicyRequest) returns (Revision);
+  rpc WatchEvents(WatchEventsRequest) returns (stream Event);
+}
+
+message Policy {
+  string api_version = 1;
+  string kind = 2;
+  Metadata metadata = 3;
+  PolicySpec spec = 4;
+}
+
+message Metadata {
+  string name = 1;
+  string description = 2;
+  map<string, string> labels = 3;
+}
+
+message PolicySpec {
+  string mode = 1;
+  string profile = 2;
+  string default_inbound = 3;
+  string default_outbound = 4;
+  Requirements requirements = 5;
+  repeated Rule rules = 6;
+}
+
+message Requirements {
+  repeated string platforms = 1;
+  repeated string capabilities = 2;
+}
+
+message Rule {
+  string id = 1;
+  string description = 2;
+  uint32 precedence = 3;
+  optional bool enabled = 4;
+  repeated string platforms = 5;
+  string direction = 6;
+  string action = 7;
+  string family = 8;
+  string protocol = 9;
+  repeated string remote_cidrs = 10;
+  repeated string local_cidrs = 11;
+  repeated PortRange ports = 12;
+  repeated string interfaces = 13;
+  repeated string states = 14;
+  repeated uint32 icmp_types = 15;
+  Identity identity = 16;
+  LogOptions log = 17;
+  RateLimit rate_limit = 18;
+}
+
+message PortRange {
+  uint32 from = 1;
+  uint32 to = 2;
+}
+
+message Identity {
+  LinuxIdentity linux = 1;
+  WindowsIdentity windows = 2;
+}
+
+message LinuxIdentity {
+  string cgroup_v2 = 1;
+  string systemd_unit = 2;
+  string container = 3;
+  string pod_namespace = 4;
+  string pod = 5;
+}
+
+message WindowsIdentity {
+  string app_id = 1;
+  string executable = 2;
+  string publisher = 3;
+  string user_sid = 4;
+}
+
+message LogOptions {
+  bool enabled = 1;
+  string prefix = 2;
+  uint32 sample_per_minute = 3;
+}
+
+message RateLimit {
+  uint32 rate = 1;
+  uint32 burst = 2;
+  string unit = 3;
+}
+
+message Capabilities {
+  string platform = 1;
+  string architecture = 2;
+  string enforcement = 3;
+  repeated string modes = 4;
+  map<string, bool> features = 5;
+  map<string, uint64> limits = 6;
+  google.protobuf.Timestamp detected_at = 7;
+}
+
+message ValidatePolicyRequest {
+  Policy policy = 1;
+}
+
+message ValidatePolicyResponse {
+  bool valid = 1;
+  string canonical_hash = 2;
+  repeated Violation violations = 3;
+  repeated Warning warnings = 4;
+}
+
+message Violation {
+  string path = 1;
+  string code = 2;
+  string message = 3;
+}
+
+message Warning {
+  string code = 1;
+  string rule_id = 2;
+  string message = 3;
+}
+
+message PlanPolicyRequest {
+  Policy policy = 1;
+  int64 against_revision = 2;
+}
+
+message PlanPolicyResponse {
+  string from_hash = 1;
+  string to_hash = 2;
+  repeated RuleChange added = 3;
+  repeated RuleChange changed = 4;
+  repeated RuleChange removed = 5;
+  repeated Warning warnings = 6;
+}
+
+message RuleChange {
+  string id = 1;
+  uint32 precedence = 2;
+  string summary = 3;
+}
+
+message ApplyPolicyRequest {
+  Policy policy = 1;
+  int64 expected_revision = 2;
+  string idempotency_key = 3;
+  google.protobuf.Duration confirmation_timeout = 4;
+}
+
+message ApplyPolicyResponse {
+  Revision revision = 1;
+  string confirmation_token = 2;
+  bool existing = 3;
+}
+
+message ConfirmApplyRequest {
+  string confirmation_token = 1;
+}
+
+message RollbackRequest {
+  string reason = 1;
+}
+
+message RollbackResponse {
+  int64 active_revision = 1;
+}
+
+message GetPolicyRequest {
+  int64 revision = 1;
+}
+
+message Revision {
+  int64 number = 1;
+  string hash = 2;
+  Policy policy = 3;
+  string state = 4;
+  int64 previous_revision = 5;
+  google.protobuf.Timestamp confirmation_by = 6;
+  google.protobuf.Timestamp created_at = 7;
+  string rollback_reason = 8;
+}
+
+message Status {
+  int64 active_revision = 1;
+  int64 last_known_good_revision = 2;
+  bool pending_confirmation = 3;
+  google.protobuf.Timestamp confirmation_by = 4;
+  string enforcement = 5;
+}
+
+message Drift {
+  bool detected = 1;
+  string expected_hash = 2;
+  string observed_hash = 3;
+  repeated string details = 4;
+  google.protobuf.Timestamp checked_at = 5;
+}
+
+message WatchEventsRequest {
+  int64 after_id = 1;
+  uint32 max_events = 2;
+  google.protobuf.Duration heartbeat = 3;
+}
+
+message Event {
+  int64 id = 1;
+  google.protobuf.Timestamp time = 2;
+  string kind = 3;
+  string severity = 4;
+  int64 revision = 5;
+  bytes data_json = 6;
+}

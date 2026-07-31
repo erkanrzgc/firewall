@@ -1,0 +1,44 @@
+apiVersion: firewall.erkanrzgc.dev/v1
+kind: HostFirewallPolicy
+metadata:
+  name: workstation-audit
+  description: Stage a workstation policy before enabling native enforcement.
+  labels:
+    owner: local-admin
+spec:
+  mode: audit
+  profile: workstation
+  defaultInbound: deny
+  defaultOutbound: allow
+  requirements:
+    platforms: [linux]
+  rules:
+    - id: audit-inbound-ssh
+      description: Declare intended sampling for inbound SSH attempts.
+      precedence: 100
+      direction: inbound
+      action: audit
+      family: any
+      protocol: tcp
+      ports:
+        - from: 22
+      states: [new]
+      log:
+        enabled: true
+        prefix: ssh-in
+        samplePerMinute: 60
+
+    - id: audit-dns-egress
+      description: Declare UDP DNS egress audit intent without claiming domain enforcement.
+      precedence: 200
+      direction: outbound
+      action: audit
+      family: any
+      protocol: udp
+      ports:
+        - from: 53
+      states: [new]
+      log:
+        enabled: true
+        prefix: dns-out
+        samplePerMinute: 120

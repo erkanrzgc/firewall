@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/erkanrzgc/firewall/schema/policy-v1.schema.json",
+  "title": "Host Firewall Policy v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "metadata", "spec"],
+  "properties": {
+    "apiVersion": {"const": "firewall.erkanrzgc.dev/v1"},
+    "kind": {"const": "HostFirewallPolicy"},
+    "metadata": {"$ref": "#/$defs/metadata"},
+    "spec": {"$ref": "#/$defs/spec"}
+  },
+  "$defs": {
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z0-9](?:[a-z0-9.-]{0,61}[a-z0-9])?$"},
+        "description": {"type": "string", "maxLength": 1024},
+        "labels": {"type": "object", "additionalProperties": {"type": "string"}}
+      }
+    },
+    "spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "profile", "defaultInbound", "defaultOutbound"],
+      "properties": {
+        "mode": {"enum": ["audit", "additive", "authoritative"]},
+        "profile": {"enum": ["server", "workstation", "zero-trust"]},
+        "defaultInbound": {"enum": ["allow", "deny"]},
+        "defaultOutbound": {"enum": ["allow", "deny"]},
+        "requirements": {"$ref": "#/$defs/requirements"},
+        "rules": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/rule"}}
+      }
+    },
+    "requirements": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "platforms": {"type": "array", "uniqueItems": true, "items": {"enum": ["linux", "windows"]}},
+        "capabilities": {"type": "array", "uniqueItems": true, "items": {"type": "string"}}
+      }
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "precedence", "direction", "action", "family", "protocol"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{2,63}$"},
+        "description": {"type": "string"},
+        "precedence": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+        "enabled": {"type": "boolean"},
+        "platforms": {"type": "array", "uniqueItems": true, "items": {"enum": ["linux", "windows"]}},
+        "direction": {"enum": ["inbound", "outbound"]},
+        "action": {"enum": ["allow", "deny", "audit"]},
+        "family": {"enum": ["any", "ipv4", "ipv6"]},
+        "protocol": {"enum": ["any", "tcp", "udp", "icmp", "icmpv6"]},
+        "remoteCIDRs": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
+        "localCIDRs": {"type": "array", "uniqueItems": true, "items": {"type": "string"}},
+        "ports": {"type": "array", "items": {"$ref": "#/$defs/portRange"}},
+        "interfaces": {"type": "array", "uniqueItems": true, "items": {"type": "string", "maxLength": 64}},
+        "states": {"type": "array", "uniqueItems": true, "items": {"enum": ["new", "established", "related", "invalid"]}},
+        "icmpTypes": {"type": "array", "uniqueItems": true, "items": {"type": "integer", "minimum": 0, "maximum": 255}},
+        "identity": {"$ref": "#/$defs/identity"},
+        "log": {"$ref": "#/$defs/log"},
+        "rateLimit": {"$ref": "#/$defs/rateLimit"}
+      }
+    },
+    "portRange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from"],
+      "properties": {
+        "from": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "to": {"type": "integer", "minimum": 1, "maximum": 65535}
+      }
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "linux": {"$ref": "#/$defs/linuxIdentity"},
+        "windows": {"$ref": "#/$defs/windowsIdentity"}
+      }
+    },
+    "linuxIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cgroupV2": {"type": "string"},
+        "systemdUnit": {"type": "string"},
+        "container": {"type": "string"},
+        "podNamespace": {"type": "string"},
+        "pod": {"type": "string"}
+      }
+    },
+    "windowsIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "appID": {"type": "string"},
+        "executable": {"type": "string"},
+        "publisher": {"type": "string"},
+        "userSID": {"type": "string", "pattern": "^S-\\d(?:-\\d+)+$"}
+      }
+    },
+    "log": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "prefix": {"type": "string", "maxLength": 32},
+        "samplePerMinute": {"type": "integer", "minimum": 0, "maximum": 60000}
+      }
+    },
+    "rateLimit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rate", "burst", "unit"],
+      "properties": {
+        "rate": {"type": "integer", "minimum": 1},
+        "burst": {"type": "integer", "minimum": 1},
+        "unit": {"enum": ["second", "minute"]}
+      }
+    }
+  }
+}
