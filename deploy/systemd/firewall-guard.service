@@ -7,7 +7,7 @@ Before=network.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/firewall-guard --enforcer=nftables
+ExecStart=/usr/local/bin/firewall-guard --config=/etc/firewall/guard.yaml
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=true
@@ -16,6 +16,8 @@ ProtectHome=true
 PrivateTmp=true
 # The guard writes dynamic ban state and must reach journald plus nft.
 ReadWritePaths=/var/lib/firewall
+# State directory must exist with restricted ownership.
+ExecStartPre=/usr/bin/install -d -m 0750 -o root -g root /var/lib/firewall
 # Allow reading systemd journal and invoking nft via the enforcer.
 AmbientCapabilities=CAP_NET_ADMIN
 CapabilityBoundingSet=CAP_NET_ADMIN
