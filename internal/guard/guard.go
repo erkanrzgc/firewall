@@ -3,7 +3,7 @@ package guard
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"sync"
 	"time"
 )
@@ -14,7 +14,7 @@ type Guard struct {
 	rules   []CompiledRule
 	engine  *Engine
 	blocker Blocker
-	logger  *log.Logger
+	logger  *slog.Logger
 	mu      sync.Mutex
 	bans    map[string]time.Time
 }
@@ -27,7 +27,7 @@ type Blocker interface {
 	Banned() ([]string, error)
 }
 
-func New(config *Config, logger *log.Logger) (*Guard, error) {
+func New(config *Config, logger *slog.Logger) (*Guard, error) {
 	rules, err := CompileRules(config)
 	if err != nil {
 		return nil, err
@@ -95,7 +95,11 @@ func (g *Guard) handleLine(line string) error {
 	g.bans[event.IP] = time.Now().Add(event.Duration)
 	g.mu.Unlock()
 	if g.logger != nil {
-		g.logger.Printf("ban %s for %s (rule %s)", event.IP, event.Duration, event.Rule)
+		g.logger.Info("source banned",
+			"ip", event.IP,
+			"rule", event.Rule,
+			"duration", event.Duration.String(),
+		)
 	}
 	return nil
 }

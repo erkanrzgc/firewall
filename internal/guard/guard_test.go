@@ -3,7 +3,8 @@ package guard
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,7 +74,7 @@ func TestGuardRunHandlesLine(t *testing.T) {
 	config.Rules = []RuleConfig{
 		{Name: "ssh", Pattern: `Failed password for .* from (?P<ip>[\d.]+)`, Threshold: 1, Window: time.Minute},
 	}
-	logger := log.New(testWriter{}, "", 0)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	g, err := New(config, logger)
 	if err != nil {
 		t.Fatal(err)
@@ -192,10 +193,6 @@ func mustCompile(t *testing.T, config *Config) []CompiledRule {
 	}
 	return rules
 }
-
-type testWriter struct{}
-
-func (testWriter) Write(p []byte) (int, error) { return len(p), nil }
 
 type fakeBlocker struct{}
 

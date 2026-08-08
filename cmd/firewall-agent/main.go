@@ -3,13 +3,13 @@ package main
 import (
 	"context"
 	"flag"
-	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"time"
 
 	"github.com/erkanrzgc/firewall/internal/enforcer"
+	"github.com/erkanrzgc/firewall/internal/logging"
 	"github.com/erkanrzgc/firewall/internal/service"
 	"github.com/erkanrzgc/firewall/internal/store"
 )
@@ -19,16 +19,20 @@ func main() {
 	interval := flag.Duration("reconcile-interval", time.Second, "pending apply reconciliation interval")
 	enforcerName := flag.String("enforcer", enforcerDefault(), "enforcement backend: audit or nftables")
 	driftInterval := flag.Duration("drift-interval", 30*time.Second, "kernel state drift check interval")
+	logDir := flag.String("log-dir", "", "log directory (default /var/log/firewall or FIREWALL_LOG_DIR)")
 	flag.Parse()
+
+	logger := logging.OpenMultiBestEffort(logging.Agent, logging.Config{Dir: *logDir})
 	s, err := store.Open(*state, store.Options{})
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "firewall-agent:", err)
+		logger.Error("open state database", "error", err)
 		os.Exit(1)
 	}
 	defer s.Close()
 	svc := service.New(s, enforcer.New(*enforcerName))
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
+	logger.Info("agent started", "state", *state, "enforcer", *enforcerName)
 	ticker := time.NewTicker(*interval)
 	defer ticker.Stop()
 	driftTicker := time.NewTicker(*driftInterval)
@@ -36,20 +40,21 @@ func main() {
 	for {
 		select {
 		case <-ctx.Done():
+			logger.Info("agent stopped")
 			return
 		case <-ticker.C:
 			rolledBack, err := svc.Reconcile(ctx)
 			if err != nil {
-				fmt.Fprintln(os.Stderr, "firewall-agent reconcile:", err)
+				logger.Warn("reconcile failed", "error", err)
 			} else if rolledBack {
-				fmt.Fprintln(os.Stderr, "firewall-agent: unconfirmed policy rolled back")
+				logger.Warn("unconfirmed policy rolled back")
 			}
 		case <-driftTicker.C:
 			observed, drifted, err := svc.CheckDrift(ctx)
 			if err != nil {
-				fmt.Fprintln(os.Stderr, "firewall-agent drift:", err)
+				logger.Warn("drift check failed", "error", err)
 			} else if drifted {
-				fmt.Fprintf(os.Stderr, "firewall-agent: kernel state drifted (observed %s)\n", observed)
+				logger.Warn("kernel state drifted", "observed", observed)
 			}
 		}
 	}
