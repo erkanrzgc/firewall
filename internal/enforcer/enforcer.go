@@ -15,6 +15,19 @@ type Enforcer interface {
 	Capabilities(context.Context) policy.Capabilities
 	Apply(context.Context, *policy.Policy) error
 	Health(context.Context) error
+	// Hash returns a stable digest of the currently enforced kernel state, or
+	// an empty string when the backend has no kernel state to fingerprint.
+	Hash(context.Context) (string, error)
+	// Stats returns per-rule packet/byte counters when the backend tracks them.
+	Stats(context.Context) ([]RuleStats, error)
+}
+
+type RuleStats struct {
+	Chain   string `json:"chain" yaml:"chain"`
+	RuleID  string `json:"ruleID,omitempty" yaml:"ruleID,omitempty"`
+	Comment string `json:"comment,omitempty" yaml:"comment,omitempty"`
+	Packets uint64 `json:"packets" yaml:"packets"`
+	Bytes   uint64 `json:"bytes" yaml:"bytes"`
 }
 
 // Audit records policy state without changing kernel firewall state. Installations
@@ -57,6 +70,13 @@ func (Audit) Capabilities(context.Context) policy.Capabilities {
 
 func (Audit) Apply(context.Context, *policy.Policy) error { return nil }
 func (Audit) Health(context.Context) error                { return nil }
+
+// Hash returns empty for the audit backend because it never writes kernel
+// state; there is no enforced ruleset to fingerprint.
+func (Audit) Hash(context.Context) (string, error) { return "", nil }
+
+// Stats returns no counters for the audit backend.
+func (Audit) Stats(context.Context) ([]RuleStats, error) { return nil, nil }
 
 func commandExists(name string) bool {
 	_, err := exec.LookPath(name)
