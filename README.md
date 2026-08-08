@@ -117,9 +117,12 @@ same reconciliation.
 | `doctor` | Check the local runtime and dependencies |
 | `status` | Show policy and revision state |
 | `capabilities` | Report available platform features |
-| `policy init\|validate\|plan` | Create and inspect typed policies |
-| `policy apply\|confirm\|rollback\|export` | Manage policy revisions safely |
+| `policy init\|validate\|plan\|simulate` | Create, inspect, and dry-run policies |
+| `policy apply\|confirm\|rollback\|export\|drift` | Manage revisions and detect kernel drift |
 | `events tail` | Read bounded audit events |
+| `stats` | Show per-rule kernel counters (nftables) |
+| `guard status\|unban` | Inspect and manage dynamic bans |
+| `backup\|restore` | Snapshot and restore the state database |
 | `inspect ports` | Inventory local TCP/UDP sockets |
 | `inspect packets` | Observe Linux packet metadata |
 | `scan` | Run a bounded TCP connect scan |
@@ -127,6 +130,8 @@ same reconciliation.
 
 Read commands support `--output table|json|yaml`. Use `--state PATH` to select
 the SQLite database; otherwise the platform's local state directory is used.
+Use `--enforcer audit|nftables` (or `FIREWALL_ENFORCER`) to choose the
+enforcement backend; kernel enforcement requires root or `CAP_NET_ADMIN`.
 
 ## Network visibility
 
