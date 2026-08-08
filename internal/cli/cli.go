@@ -22,6 +22,7 @@ import (
 
 	"github.com/erkanrzgc/firewall/internal/discovery"
 	"github.com/erkanrzgc/firewall/internal/enforcer"
+	"github.com/erkanrzgc/firewall/internal/guard"
 	"github.com/erkanrzgc/firewall/internal/policy"
 	"github.com/erkanrzgc/firewall/internal/service"
 	"github.com/erkanrzgc/firewall/internal/store"
@@ -73,6 +74,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return c.events(ctx, remaining[1:])
 	case "stats":
 		return c.stats(ctx)
+	case "guard":
+		return c.guard(ctx, remaining[1:])
 	case "inspect":
 		return c.inspect(ctx, remaining[1:])
 	case "scan":
@@ -476,6 +479,47 @@ func (c *CLI) stats(ctx context.Context) int {
 	return c.write(stats, strings.Join(lines, "\n"))
 }
 
+func (c *CLI) guard(ctx context.Context, args []string) int {
+	if len(args) == 0 {
+		return c.fail(ExitInvalidInput, fmt.Errorf("usage: guard status|unban IP"))
+	}
+	switch args[0] {
+	case "status":
+		return c.guardStatus(ctx)
+	case "unban":
+		if len(args) != 2 {
+			return c.fail(ExitInvalidInput, fmt.Errorf("usage: guard unban IP"))
+		}
+		return c.guardUnban(ctx, args[1])
+	default:
+		return c.fail(ExitInvalidInput, fmt.Errorf("unknown guard subcommand %q", args[0]))
+	}
+}
+
+func (c *CLI) guardStatus(ctx context.Context) int {
+	blocker := guard.NewBlocker(ctx)
+	addresses, err := blocker.Banned()
+	if err != nil {
+		return c.errorCode(err)
+	}
+	if len(addresses) == 0 {
+		addresses = []string{}
+	}
+	lines := []string{"BANNED"}
+	for _, address := range addresses {
+		lines = append(lines, address)
+	}
+	return c.write(addresses, strings.Join(lines, "\n"))
+}
+
+func (c *CLI) guardUnban(ctx context.Context, address string) int {
+	blocker := guard.NewBlocker(ctx)
+	if err := blocker.Unblock(address); err != nil {
+		return c.errorCode(err)
+	}
+	return c.write(map[string]any{"unbanned": address}, "unbanned\t"+address)
+}
+
 func (c *CLI) inspect(ctx context.Context, args []string) int {
 	if len(args) == 0 {
 		return c.fail(ExitInvalidInput, fmt.Errorf("usage: inspect ports|packets"))
@@ -660,6 +704,7 @@ Commands:
   policy export                  Export the active or selected revision
   events tail                    Read bounded audit events
   stats                          Show per-rule kernel counters (nftables)
+  guard status|unban             Inspect and manage dynamic bans
   inspect ports                  List local TCP/UDP sockets
   inspect packets                Capture packet metadata only (Linux)
   scan                           Bounded TCP connect scan of one target

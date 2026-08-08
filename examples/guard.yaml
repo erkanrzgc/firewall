@@ -1,0 +1,37 @@
+# Dynamic guard configuration for firewall-guard.
+# Monitor log sources and temporarily ban sources that exceed thresholds.
+#
+# Placeholders in patterns use a named group (?P<ip>...) that extracts the
+# offending source address (IPv4 or IPv6).
+
+sources:
+  - journald: true
+  - file: /var/log/auth.log
+
+rules:
+  - name: ssh-password
+    pattern: 'Failed password for .* from (?P<ip>[\d.:a-fA-F]+)'
+    threshold: 5
+    window: 1m
+    ban: 10m
+
+  - name: ssh-invalid-user
+    pattern: 'Invalid user .* from (?P<ip>[\d.:a-fA-F]+)'
+    threshold: 3
+    window: 1m
+    ban: 15m
+
+  - name: http-auth
+    pattern: '(401 Unauthorized|authentication failure).* from (?P<ip>[\d.:a-fA-F]+)'
+    threshold: 20
+    window: 30s
+    ban: 5m
+
+# Never ban these sources. Accepts CIDR prefixes or single addresses.
+whitelist:
+  - 10.0.0.0/8
+  - 192.168.0.0/16
+  - 127.0.0.1
+
+# Default ban duration when a rule does not override it.
+banDuration: 10m
