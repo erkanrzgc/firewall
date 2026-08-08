@@ -176,10 +176,71 @@ func (t Theme) panelStyle(active bool) lipgloss.Style {
 		Width(40)
 }
 
-// panelWithTitle wraps rendered content with a titled top border line.
-func (t Theme) panelWithTitle(title string, content string) string {
-	title = strings.ToUpper(title)
-	return t.accentTitle(title) + "\n" + t.panelStyle(false).Render(content)
+// sectionStyle renders a bold, accent-colored section heading like the STATS /
+// LATENCY / STATUS CODES group headings in the DDoS toolkit.
+func (t Theme) sectionStyle(title string) string {
+	return lipgloss.NewStyle().
+		Bold(true).
+		Foreground(t.Accent).
+		Render("  " + strings.ToUpper(title))
+}
+
+// statRow renders a label + value pair, with the value colored by severity
+// (low = success, mid = warning, high = danger), mirroring the .low/.mid/.high
+// classes in the DDoS live screen.
+func (t Theme) statRow(label, value string, level level) string {
+	color := t.Success
+	switch level {
+	case levelMid:
+		color = t.Warning
+	case levelHigh:
+		color = t.Danger
+	}
+	return lipgloss.NewStyle().Render(label) + "  " + lipgloss.NewStyle().Bold(true).Foreground(color).Render(value)
+}
+
+// valueStyle colors a bare value by level.
+func (t Theme) valueStyle(value string, level level) string {
+	color := t.Success
+	switch level {
+	case levelMid:
+		color = t.Warning
+	case levelHigh:
+		color = t.Danger
+	}
+	return lipgloss.NewStyle().Bold(true).Foreground(color).Render(value)
+}
+
+// statusBarStyle renders the top status strip (dock: top) with the mode's
+// severity-tinted background, like the #1a0000 strip in the DDoS attack screen.
+func (t Theme) statusBarStyle(level level) lipgloss.Style {
+	bg := t.Header
+	fg := lipgloss.Color("15")
+	switch level {
+	case levelMid:
+		bg = t.Warning
+	case levelHigh:
+		bg = t.Danger
+	}
+	return lipgloss.NewStyle().
+		Foreground(fg).
+		Background(bg).
+		Bold(true).
+		Padding(0, 2)
+}
+
+// buttonStyle renders an interactive control pill.
+func (t Theme) buttonStyle(label string, danger bool) string {
+	fg := t.Text
+	if danger {
+		fg = t.Danger
+	}
+	return lipgloss.NewStyle().
+		Foreground(fg).
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(fg).
+		Padding(0, 1).
+		Render(label)
 }
 
 func (t Theme) accentTitle(title string) string {
@@ -188,3 +249,12 @@ func (t Theme) accentTitle(title string) string {
 		Foreground(t.Accent).
 		Render(title)
 }
+
+// level is a severity used to tint values and bars.
+type level int
+
+const (
+	levelLow level = iota
+	levelMid
+	levelHigh
+)

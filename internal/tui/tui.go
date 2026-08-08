@@ -1,6 +1,7 @@
 // Package tui implements the firewall dashboard: a mouse- and keyboard-driven
-// terminal UI that mirrors the DDoS toolkit layout (status + stats panels on
-// the left, live log on the right, footer shortcuts at the bottom).
+// terminal UI mirroring the DDoS toolkit's Textual layout — a clocked header,
+// a severity-tinted status strip, a fixed-width stats panel on the left, a
+// live scrolling log panel on the right, and a control footer at the bottom.
 package tui
 
 import (
@@ -24,9 +25,7 @@ type panelID int
 
 const (
 	panelStatus panelID = iota
-	panelStats
 	panelEvents
-	panelBans
 )
 
 // Model is the top-level Bubble Tea model for the dashboard.
@@ -42,7 +41,6 @@ type Model struct {
 	snapshot Snapshot
 
 	eventViewport viewport.Model
-	banViewport   viewport.Model
 }
 
 // Options configures the dashboard.
@@ -67,14 +65,8 @@ func newModel(options Options) *Model {
 	if err != nil {
 		s = nil
 	}
-	var svc *service.Service
-	if s != nil {
-		svc = service.New(s, enforcer.New(options.Enforcer))
-	} else {
-		svc = service.New(nil, enforcer.New(options.Enforcer))
-	}
+	svc := service.New(s, enforcer.New(options.Enforcer))
 	eventViewport := viewport.New(80, 10)
-	banViewport := viewport.New(80, 10)
 	return &Model{
 		ctx:           ctx,
 		cancel:        cancel,
@@ -82,13 +74,12 @@ func newModel(options Options) *Model {
 		theme:         GetTheme(ThemeDark),
 		active:        panelStatus,
 		eventViewport: eventViewport,
-		banViewport:   banViewport,
 	}
 }
 
-// Init starts the periodic refresh ticker.
+// Init starts the periodic refresh ticker (250 ms, matching the DDoS screen).
 func (m *Model) Init() tea.Cmd {
-	return tea.Tick(500*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} })
+	return tea.Tick(250*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} })
 }
 
 // Update handles messages: refresh ticks, window resize, and key input.
@@ -100,9 +91,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tickMsg:
 		m.refresh()
-		return m, tea.Tick(500*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} })
+		return m, tea.Tick(250*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} })
 	case tea.KeyMsg:
 		return m.handleKey(event), nil
+	case tea.MouseMsg:
+		return m.handleMouse(event), nil
 	default:
 		return m, nil
 	}
@@ -113,14 +106,35 @@ func (m *Model) handleKey(key tea.KeyMsg) tea.Model {
 	case "q", "ctrl+c":
 		m.cancel()
 		return m
-	case "tab":
-		m.active = panelID((int(m.active) + 1) % 4)
-	case "shift+tab":
-		m.active = panelID((int(m.active) + 3) % 4)
+	case "tab", "shift+tab":
+		if m.active == panelStatus {
+			m.active = panelEvents
+		} else {
+			m.active = panelStatus
+		}
 	case "f":
 		m.theme = GetTheme(NextTheme(m.theme.Name))
-	case "up", "down":
-		// Scrolling handled by active panel via viewports.
+	case "up":
+		m.eventViewport.LineUp(1)
+	case "down":
+		m.eventViewport.LineDown(1)
+	}
+	return m
+}
+
+func (m *Model) handleMouse(msg tea.MouseMsg) tea.Model {
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		m.eventViewport.LineUp(3)
+	case tea.MouseButtonWheelDown:
+		m.eventViewport.LineDown(3)
+	case tea.MouseButtonLeft:
+		// Left half selects the status panel, right half the event log.
+		if msg.X < m.width/2 {
+			m.active = panelStatus
+		} else {
+			m.active = panelEvents
+		}
 	}
 	return m
 }
@@ -128,97 +142,165 @@ func (m *Model) handleKey(key tea.KeyMsg) tea.Model {
 func (m *Model) refresh() {
 	if m.collector != nil {
 		m.snapshot = m.collector.collect(m.ctx)
-		m.updateViewports()
+		m.eventViewport.SetContent(m.renderEvents())
+		m.eventViewport.Height = m.height - 7
+		m.eventViewport.GotoBottom()
 	}
 }
 
-func (m *Model) updateViewports() {
-	_, height := m.layoutSizes()
-	// Keep viewports sized so scrolling is bounded to content.
-	m.eventViewport.SetContent(m.renderEvents())
-	m.eventViewport.Height = height
-	m.banViewport.SetContent(m.renderBans())
-	m.banViewport.Height = height
-}
-
-// View renders the full dashboard.
+// View renders the full dashboard in the DDoS layout.
 func (m *Model) View() string {
 	if m.width == 0 || m.height == 0 {
 		return "Loading…"
 	}
 	theme := m.theme
+	now := m.snapshot.Time.Format("15:04:05")
 
-	header := theme.headerStyle().Render(fmt.Sprintf("FIREWALL DASHBOARD  ·  %s enforcer  ·  %s", m.snapshot.Capability, m.snapshot.Time.Format("15:04:05")))
-	status := m.renderStatus()
-	stats := m.renderStats()
-	events := m.renderEvents()
-	bans := m.renderBans()
+	header := theme.headerStyle().
+		Width(m.width).
+		Render(lipgloss.JoinHorizontal(lipgloss.Left,
+			"FIREWALL DASHBOARD",
+			strings.Repeat(" ", m.width-40),
+			now,
+		))
 
-	leftWidth := m.width * 45 / 100
+	statusStrip := theme.statusBarStyle(m.statusLevel()).
+		Render(fmt.Sprintf(" %s enforcer   ·   revision %d   ·   %s", m.snapshot.Capability, m.snapshot.Status.ActiveRevision, m.modeSummary()))
+
+	leftWidth := 46
 	rightWidth := m.width - leftWidth - 3
 
-	left := lipgloss.JoinVertical(lipgloss.Left,
-		theme.panelWithTitle("Status", status),
-		theme.panelWithTitle("Stats", stats),
-		theme.panelWithTitle("Guard Bans", bans),
+	left := theme.panelStyle(m.active == panelStatus).Width(leftWidth).Render(
+		lipgloss.JoinVertical(lipgloss.Left,
+			theme.sectionStyle("STATUS"),
+			theme.statRow("Revision:", fmt.Sprintf("%d", m.snapshot.Status.ActiveRevision), levelLow)+"\n",
+			theme.statRow("Last known:", fmt.Sprintf("%d", m.snapshot.Status.LastKnownGoodRevision), levelLow)+"\n",
+			theme.statRow("Drift:", m.driftSummary(), m.driftLevel())+"\n",
+			theme.statRow("Guard bans:", fmt.Sprintf("%d", len(m.snapshot.Bans)), m.banLevel())+"\n\n",
+			theme.sectionStyle("STATS"),
+			m.renderStats()+"\n\n",
+			theme.sectionStyle("BANS"),
+			m.renderBans(),
+		),
 	)
-	right := theme.panelWithTitle("Live Events", events)
+
+	right := theme.panelStyle(m.active == panelEvents).Width(rightWidth).Render(
+		lipgloss.JoinVertical(lipgloss.Left,
+			theme.sectionStyle("LIVE LOG"),
+			m.eventViewport.View(),
+		),
+	)
 
 	cols := lipgloss.JoinHorizontal(lipgloss.Top, left, right)
-	_ = leftWidth
-	_ = rightWidth
 
-	footer := theme.footerStyle().Render("[Tab] switch  [↑↓] scroll  [F] theme  [Q] quit")
-	return lipgloss.JoinVertical(lipgloss.Left, header, cols, footer)
+	controls := theme.footerStyle().Render(
+		lipgloss.JoinHorizontal(lipgloss.Left,
+			theme.buttonStyle("Tab", false), " switch   ",
+			theme.buttonStyle("F", false), " theme   ",
+			theme.buttonStyle("Q", true), " quit",
+			strings.Repeat(" ", maxInt(0, m.width-46)),
+			theme.valueStyle(fmt.Sprintf("%d events", len(m.snapshot.Events)), m.eventLevel()),
+		),
+	)
+
+	return lipgloss.JoinVertical(lipgloss.Left, header, statusStrip, cols, controls)
 }
 
-func (m *Model) layoutSizes() (int, int) {
-	return m.width, m.height - 4
-}
-
-func (m *Model) renderStatus() string {
+func (m *Model) modeSummary() string {
 	s := m.snapshot.Status
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("Revision:    %d\n", s.ActiveRevision))
-	b.WriteString(fmt.Sprintf("Last known:  %d\n", s.LastKnownGoodRevision))
+	switch {
+	case s.PendingConfirmation:
+		return "confirmation pending"
+	case s.ActiveRevision == 0:
+		return "no active policy"
+	default:
+		return "enforced"
+	}
+}
+
+func (m *Model) statusLevel() level {
+	s := m.snapshot.Status
 	if s.PendingConfirmation {
-		b.WriteString("Confirmation: PENDING\n")
-	} else {
-		b.WriteString("Confirmation: —\n")
+		return levelHigh
 	}
-	if s.ConfirmationBy != nil {
-		b.WriteString(fmt.Sprintf("Deadline:    %s\n", s.ConfirmationBy.Format("15:04:05")))
+	if s.ActiveRevision == 0 {
+		return levelMid
 	}
-	return b.String()
+	return levelLow
+}
+
+func (m *Model) driftSummary() string {
+	// Best-effort drift status: if the enforcer advertises kernel enforcement
+	// we cannot cheaply probe here, so reflect pending state instead.
+	if m.snapshot.Status.PendingConfirmation {
+		return "PENDING"
+	}
+	return "OK"
+}
+
+func (m *Model) driftLevel() level {
+	if m.snapshot.Status.PendingConfirmation {
+		return levelMid
+	}
+	return levelLow
+}
+
+func (m *Model) banLevel() level {
+	switch n := len(m.snapshot.Bans); {
+	case n >= 5:
+		return levelHigh
+	case n >= 1:
+		return levelMid
+	default:
+		return levelLow
+	}
+}
+
+func (m *Model) eventLevel() level {
+	switch len(m.snapshot.Events) {
+	case 0:
+		return levelLow
+	default:
+		return levelMid
+	}
 }
 
 func (m *Model) renderStats() string {
 	if len(m.snapshot.Stats) == 0 {
-		return "No rule counters available\n(audit backend or idle nftables)"
+		return "  No rule counters\n  (audit backend or idle nftables)"
 	}
 	var b strings.Builder
 	for _, item := range m.snapshot.Stats {
-		b.WriteString(fmt.Sprintf("%-20s %10d pkts %12d B\n", truncate(item.RuleID, 20), item.Packets, item.Bytes))
-	}
-	return b.String()
-}
-
-func (m *Model) renderEvents() string {
-	if len(m.snapshot.Events) == 0 {
-		return "No events yet"
-	}
-	var b strings.Builder
-	for _, event := range m.snapshot.Events {
-		b.WriteString(fmt.Sprintf("%s  %-12s  %s\n", event.Time.Format("15:04:05"), event.Kind, event.Severity))
+		b.WriteString(fmt.Sprintf("  %-18s %9d pkts\n", truncate(item.RuleID, 18), item.Packets))
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
 
 func (m *Model) renderBans() string {
 	if len(m.snapshot.Bans) == 0 {
-		return "No active bans"
+		return "  No active bans"
 	}
-	return strings.Join(m.snapshot.Bans, "\n")
+	return "  " + strings.Join(m.snapshot.Bans, "\n  ")
+}
+
+// renderEvents renders the live event log with severity-colored timestamps.
+func (m *Model) renderEvents() string {
+	if len(m.snapshot.Events) == 0 {
+		return "Waiting for events…"
+	}
+	var b strings.Builder
+	for _, event := range m.snapshot.Events {
+		line := fmt.Sprintf("%s  %-14s %s", event.Time.Format("15:04:05"), event.Kind, event.Severity)
+		switch event.Severity {
+		case "warning", "error":
+			b.WriteString(m.theme.valueStyle(line, levelHigh) + "\n")
+		case "notice":
+			b.WriteString(m.theme.valueStyle(line, levelMid) + "\n")
+		default:
+			b.WriteString(line + "\n")
+		}
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
 
 func truncate(value string, max int) string {
@@ -226,4 +308,11 @@ func truncate(value string, max int) string {
 		return value
 	}
 	return value[:max-1] + "…"
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }

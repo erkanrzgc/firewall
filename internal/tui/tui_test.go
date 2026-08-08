@@ -13,14 +13,14 @@ func TestModelRendersDashboard(t *testing.T) {
 	model.width = 100
 	model.height = 30
 	model.snapshot.Time = time.Now()
+	model.snapshot.Bans = []string{"1.2.3.4"}
 	view := model.View()
 	for _, want := range []string{
 		"FIREWALL DASHBOARD",
 		"STATUS",
 		"STATS",
-		"GUARD BANS",
-		"LIVE EVENTS",
-		"[Tab] switch",
+		"BANS",
+		"LIVE LOG",
 	} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view missing %q:\n%s", want, view)
@@ -67,8 +67,12 @@ func TestTruncate(t *testing.T) {
 
 func TestRenderStatus(t *testing.T) {
 	model := newModel(Options{State: "", Enforcer: "audit"})
-	view := model.renderStatus()
-	if !strings.Contains(view, "Revision:") {
+	model.width = 100
+	model.height = 30
+	model.snapshot.Status.ActiveRevision = 3
+	model.snapshot.Status.LastKnownGoodRevision = 3
+	view := model.View()
+	if !strings.Contains(view, "revision 3") {
 		t.Fatalf("status missing revision: %q", view)
 	}
 }
