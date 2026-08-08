@@ -181,7 +181,9 @@ func (c *CLI) status(ctx context.Context) int {
 		return c.errorCode(err)
 	}
 	defer s.Close()
-	_, _ = s.ReconcileExpired(ctx)
+	if _, err := s.ReconcileExpired(ctx); err != nil {
+		return c.errorCode(err)
+	}
 	status, err := s.Status(ctx)
 	if err != nil {
 		return c.errorCode(err)
