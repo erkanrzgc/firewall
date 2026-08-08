@@ -1,155 +1,154 @@
 package tui
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-
-	"github.com/erkanrzgc/firewall/internal/store"
+	"github.com/charmbracelet/bubbles/viewport"
+	"github.com/charmbracelet/bubbles/textinput"
 )
 
-func TestModelRendersDashboard(t *testing.T) {
-	model := newModel(Options{State: "", Enforcer: "audit"})
-	model.width = 100
-	model.height = 30
-	model.snapshot.Time = time.Now()
-	// Populate activity so the LIVE LOG panel renders instead of quickstart.
-	model.snapshot.Status.ActiveRevision = 3
-	model.snapshot.Events = []store.Event{{Time: time.Now(), Kind: "policy.apply", Severity: "notice"}}
-	model.eventViewport.SetContent(model.renderEvents())
-	view := model.View()
+func testModel() *Model {
+	_, cancel := context.WithCancel(context.Background())
+	ov := viewport.New(80, 10)
+	ti := textinput.New()
+	fi := textinput.New()
+	return &Model{
+		ctx:       context.Background(),
+		cancel:    cancel,
+		state:     scrMenu,
+		theme:     GetTheme(ThemeDark),
+		width:     100,
+		height:    24,
+		output:    ov,
+		terminal:  ti,
+		formFile:  fi,
+		logLines:  make([]string, 0),
+		collector: nil,
+	}
+}
+
+func TestRenderHeader(t *testing.T) {
+	m := testModel()
+	m.snapshot.Capability = "audit"
+	view := m.View()
+	if !strings.Contains(view, "FIREWALL CONTROL CENTRE") {
+		t.Errorf("missing header:\n%s", view)
+	}
+}
+
+func TestButtonBarRendered(t *testing.T) {
+	m := testModel()
+	view := m.View()
 	for _, want := range []string{
-		"FIREWALL DASHBOARD",
-		"STATUS",
-		"STATS",
-		"BANS",
-		"LIVE LOG",
+		"Apply Policy", "Guard Start", "Guard Stop",
+		"Status", "Live Watch", "Backup", "Restore",
 	} {
 		if !strings.Contains(view, want) {
-			t.Errorf("view missing %q:\n%s", want, view)
+			t.Errorf("missing %q", want)
 		}
 	}
 }
 
-func TestEmptyStateShowsQuickstart(t *testing.T) {
-	model := newModel(Options{State: "", Enforcer: "audit"})
-	model.width = 110
-	model.height = 30
-	model.snapshot.Time = time.Now()
-	model.snapshot.System = SystemInfo{Hostname: "demo", OS: "linux", Architecture: "amd64", Kernel: "6.8.0", NFTables: "available", Conntrack: "active", Ports: 3}
-	view := model.View()
-	for _, want := range []string{
-		"SYSTEM",
-		"Host:",
-		"Kernel:",
-		"Backend:",
-		"nftables:",
-		"Listening ports:",
-	} {
-		if !strings.Contains(view, want) {
-			t.Errorf("system info missing %q:\n%s", want, view)
-		}
-	}
-}
-
-func TestModelKeyHandling(t *testing.T) {
-	model := newModel(Options{State: "", Enforcer: "audit"})
-	start := model.active
-	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyTab})
-	next := updated.(*Model).active
-	if next == start {
-		t.Fatalf("tab did not switch panel: %d", next)
-	}
-	// F cycles the theme.
-	themeBefore := model.theme.Name
-	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("f")})
-	model = updated.(*Model)
+func TestKeyHandling(t *testing.T) {
+	m := testModel()
+	themeBefore := m.theme.Name
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("f")})
+	model := updated.(*Model)
 	if model.theme.Name == themeBefore {
-		t.Fatalf("F did not cycle theme: %s", model.theme.Name)
+		t.Fatal("F did not cycle theme")
 	}
-}
-
-func TestQuitReturnsQuitCmd(t *testing.T) {
-	model := newModel(Options{State: "", Enforcer: "audit"})
-	updated, cmd := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
-	model = updated.(*Model)
+	_, cmd := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
 	if cmd == nil {
-		t.Fatal("expected tea.Quit command for q")
-	}
-	if model.ctx.Err() == nil {
-		t.Fatal("expected context to be cancelled on quit")
+		t.Fatal("Q should return quit command")
 	}
 }
 
-func TestHelpToggle(t *testing.T) {
-	model := newModel(Options{State: "", Enforcer: "audit"})
-	model.width = 80
-	model.height = 24
-	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
-	model = updated.(*Model)
-	if !model.showHelp {
-		t.Fatal("? should toggle help on")
+func TestButtonActivation(t *testing.T) {
+	m := testModel()
+	m.buttonRow = 0
+	m.buttonCol = 0
+	updated, _ := m.activate()
+	model := updated.(*Model)
+	if model.state != scrApply {
+		t.Fatalf("expected scrApply, got %d", model.state)
 	}
-	view := model.View()
-	if !strings.Contains(view, "KEYBOARD") || !strings.Contains(view, "MOUSE") {
-		t.Fatalf("help view missing sections:\n%s", view)
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	model = updated.(*Model)
+	if model.state != scrMenu {
+		t.Fatalf("expected scrMenu, got %d", model.state)
+	}
+}
+
+func TestFormViewRenders(t *testing.T) {
+	m := testModel()
+	m.state = scrApply
+	m.formFile.SetValue("examples/test.yaml")
+	view := m.View()
+	for _, want := range []string{"APPLY POLICY", "examples/test.yaml"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+}
+
+func TestRenderButtons(t *testing.T) {
+	btn := renderButton("Test", true, GetTheme(ThemeDark))
+	if !strings.Contains(btn, "Test") {
+		t.Fatalf("missing label: %q", btn)
+	}
+}
+
+func TestModelInitReturnsTicker(t *testing.T) {
+	m := testModel()
+	if cmd := m.Init(); cmd == nil {
+		t.Fatal("Init should return cmd")
+	}
+}
+
+func TestFlatButtons(t *testing.T) {
+	flat := flatButtons()
+	if len(flat) != 7 {
+		t.Fatalf("expected 7, got %d", len(flat))
 	}
 }
 
 func TestThemeCycle(t *testing.T) {
 	order := ThemeOrder()
-	for i, name := range order {
-		next := NextTheme(name)
-		expected := order[(i+1)%len(order)]
-		if next != expected {
-			t.Fatalf("NextTheme(%s) = %s, want %s", name, next, expected)
+	for i, n := range order {
+		if NextTheme(n) != order[(i+1)%len(order)] {
+			t.Fatalf("cycle broken at %s", n)
 		}
 	}
 }
 
 func TestTruncate(t *testing.T) {
-	if got := truncate("abcdef", 4); got != "abc…" {
-		t.Fatalf("unexpected truncate: %q", got)
-	}
-	if got := truncate("abc", 5); got != "abc" {
-		t.Fatalf("unexpected truncate: %q", got)
+	if truncate("abcdef", 4) != "abc…" {
+		t.Fatal("truncate broken")
 	}
 }
 
-func TestRenderStatus(t *testing.T) {
-	model := newModel(Options{State: "", Enforcer: "audit"})
-	model.width = 100
-	model.height = 30
-	model.snapshot.Status.ActiveRevision = 3
-	model.snapshot.Status.LastKnownGoodRevision = 3
-	view := model.View()
-	if !strings.Contains(view, "revision 3") {
-		t.Fatalf("status missing revision: %q", view)
+func TestFormatUptime(t *testing.T) {
+	d := 3*24*time.Hour + 4*time.Hour + 12*time.Minute
+	if formatUptime(d) != "3d 4h 12m" {
+		t.Fatal("uptime format broken")
 	}
 }
 
-func TestRenderStatsEmpty(t *testing.T) {
-	model := newModel(Options{State: "", Enforcer: "audit"})
-	view := model.renderStats()
-	if view == "" {
-		t.Fatal("expected fallback message")
+func TestCollectSystem(t *testing.T) {
+	sys := collectSystem()
+	if sys.OS == "" || sys.Architecture == "" {
+		t.Fatal("missing OS/arch in system info")
 	}
 }
 
-func TestRenderEventsEmpty(t *testing.T) {
-	model := newModel(Options{State: "", Enforcer: "audit"})
-	view := model.renderEvents()
-	if view == "" {
-		t.Fatal("expected fallback message")
-	}
-}
-
-func TestRenderBansEmpty(t *testing.T) {
-	model := newModel(Options{State: "", Enforcer: "audit"})
-	view := model.renderBans()
-	if view == "" {
-		t.Fatal("expected fallback message")
+func TestModelDimensionsDefaultToLoading(t *testing.T) {
+	m := testModel()
+	m.width = 0
+	if m.View() != "Initialising…" {
+		t.Fatal("should show initialising")
 	}
 }

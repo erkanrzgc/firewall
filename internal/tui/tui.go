@@ -1,15 +1,19 @@
-// Package tui implements the firewall dashboard: a mouse- and keyboard-driven
-// terminal UI mirroring the DDoS toolkit's Textual layout — a clocked header,
-// a severity-tinted status strip, a fixed-width stats panel on the left, a
-// live scrolling log panel on the right, and a control footer at the bottom.
+// Package tui implements an interactive terminal control centre with a
+// clickable button bar, scrollable output area, and embedded command line.
+// Arrow keys and mouse both navigate; every firewall operation is reachable
+// from the button bar while the embedded shell accepts arbitrary commands.
 package tui
 
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -21,385 +25,806 @@ import (
 
 type tickMsg struct{}
 
-type panelID int
+const buttonGap = "  "
+
+// screen is the active view inside the control centre.
+type screen int
 
 const (
-	panelStatus panelID = iota
-	panelEvents
+	scrMenu screen = iota
+	scrTerminal
+	scrApply
+	scrGuard
+	scrStatus
+	scrWatch
+	scrBackup
+	scrRestore
+	scrHelp
 )
 
-// Model is the top-level Bubble Tea model for the dashboard.
+type button struct {
+	label string
+}
+
+var menuButtons = [][]button{
+	{
+		{label: "Apply Policy"},
+		{label: "Guard Start"},
+		{label: "Guard Stop"},
+	},
+	{
+		{label: "Status"},
+		{label: "Live Watch"},
+		{label: "Backup"},
+		{label: "Restore"},
+	},
+}
+
+// Model is the root tea.Model for the control centre.
 type Model struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	collector *collector
+	state     screen
+	theme     Theme
+	width     int
+	height    int
+	snapshot  Snapshot
 
-	theme    Theme
-	active   panelID
-	width    int
-	height   int
-	snapshot Snapshot
-	showHelp bool
+	// Button bar navigation
+	buttonRow int
+	buttonCol int
 
-	eventViewport viewport.Model
+	// Output viewport
+	output    viewport.Model
+	logLines  []string
+
+	// Embedded terminal
+	terminal     textinput.Model
+	terminalOut  []string
+	termActive   bool
+
+	// Forms
+	formFile     textinput.Model
+	formEnforcer int // 0=audit, 1=nftables
+
+	// Live watch auto-refresh
+	watchOn bool
 }
 
-// Options configures the dashboard.
+// Options configures the control centre.
 type Options struct {
 	State    string
 	Enforcer string
 }
 
-// New builds the dashboard model and returns the Bubble Tea program ready to
-// Run (or Start) from the CLI.
+// New builds the tea.Program.
 func New(options Options) *tea.Program {
-	model := newModel(options)
-	return tea.NewProgram(model,
+	ctx, cancel := context.WithCancel(context.Background())
+	s, _ := store.Open(options.State, store.Options{})
+	svc := service.New(s, enforcer.New(options.Enforcer))
+
+	// Output viewport
+	ov := viewport.New(80, 10)
+
+	// Terminal input
+	ti := textinput.New()
+	ti.Placeholder = "type a command…"
+	ti.Prompt = "$> "
+	ti.CharLimit = 0
+
+	// Form file input
+	fi := textinput.New()
+	fi.Placeholder = "examples/workstation-audit.yaml"
+	fi.CharLimit = 256
+
+	return tea.NewProgram(
+		&Model{
+			ctx:       ctx,
+			cancel:    cancel,
+			collector: newCollector(svc, s),
+			state:     scrMenu,
+			theme:     GetTheme(ThemeDark),
+			output:    ov,
+			terminal:  ti,
+			formFile:  fi,
+			logLines:  make([]string, 0, 200),
+		},
 		tea.WithAltScreen(),
 		tea.WithMouseCellMotion(),
 	)
 }
 
-func newModel(options Options) *Model {
-	ctx, cancel := context.WithCancel(context.Background())
-	s, err := store.Open(options.State, store.Options{})
-	if err != nil {
-		s = nil
-	}
-	svc := service.New(s, enforcer.New(options.Enforcer))
-	eventViewport := viewport.New(80, 10)
-	return &Model{
-		ctx:           ctx,
-		cancel:        cancel,
-		collector:     newCollector(svc, s),
-		theme:         GetTheme(ThemeDark),
-		active:        panelStatus,
-		eventViewport: eventViewport,
-	}
-}
-
-// Init starts the periodic refresh ticker (250 ms, matching the DDoS screen).
 func (m *Model) Init() tea.Cmd {
-	return tea.Tick(250*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} })
+	return tea.Batch(
+		tea.Tick(250*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} }),
+		textinput.Blink,
+	)
 }
 
-// Update handles messages: refresh ticks, window resize, and key input.
+// ---- Update ---------------------------------------------------------------
+
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	switch event := msg.(type) {
+	switch ev := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width = event.Width
-		m.height = event.Height
+		m.width = ev.Width
+		m.height = ev.Height
+		m.output.Width = ev.Width - 4
+		m.output.Height = ev.Height - 7
 		return m, nil
+
 	case tickMsg:
 		m.refresh()
-		return m, tea.Tick(250*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} })
+		if m.state == scrWatch {
+			m.updateWatch()
+		}
+		if m.state == scrGuard {
+			m.updateGuard()
+		}
+		cmd := tea.Tick(250*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} })
+		return m, cmd
+
 	case tea.KeyMsg:
-		return m.handleKey(event)
+		return m.handleKey(ev)
+
 	case tea.MouseMsg:
-		return m, m.handleMouse(event)
+		return m.handleMouse(ev)
+
 	default:
-		return m, nil
+		if m.termActive || m.state == scrTerminal {
+			var cmd tea.Cmd
+			m.terminal, cmd = m.terminal.Update(msg)
+			return m, cmd
+		}
+		if m.state == scrApply || m.state == scrBackup || m.state == scrRestore {
+			var cmd tea.Cmd
+			m.formFile, cmd = m.formFile.Update(msg)
+			return m, cmd
+		}
 	}
+
+	return m, nil
 }
 
 func (m *Model) handleKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key.String() {
-	case "q", "ctrl+c", "esc":
+	case "q":
+		if m.state == scrMenu {
+			m.cancel()
+			return m, tea.Quit
+		}
+		return m.resetMenu(), nil
+
+	case "esc":
+		if m.state != scrMenu {
+			return m.resetMenu(), nil
+		}
+		return m, tea.Quit
+
+	case "ctrl+c":
 		m.cancel()
 		return m, tea.Quit
-	case "tab", "shift+tab", "right", "left":
-		if m.active == panelStatus {
-			m.active = panelEvents
-		} else {
-			m.active = panelStatus
-		}
-		return m, nil
+
 	case "f":
 		m.theme = GetTheme(NextTheme(m.theme.Name))
 		return m, nil
-	case "up":
-		m.eventViewport.LineUp(1)
-		return m, nil
-	case "down":
-		m.eventViewport.LineDown(1)
-		return m, nil
-	case "h", "?":
-		m.showHelp = !m.showHelp
-		return m, nil
-	default:
-		return m, nil
-	}
-}
 
-func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
-	switch msg.Button {
-	case tea.MouseButtonWheelUp:
-		m.eventViewport.LineUp(3)
-	case tea.MouseButtonWheelDown:
-		m.eventViewport.LineDown(3)
-	case tea.MouseButtonLeft:
-		// Left half selects the status panel, right half the event log.
-		if msg.X < m.width/2 {
-			m.active = panelStatus
-		} else {
-			m.active = panelEvents
+	case "?":
+		if m.state == scrHelp {
+			return m.resetMenu(), nil
+		}
+		m.state = scrHelp
+		return m, nil
+
+	case "tab":
+		return m.tabNavigate()
+	case "left", "right":
+		return m.horizNavigate(key.String())
+	case "up", "down":
+		return m.vertNavigate(key.String())
+
+	case "enter":
+		return m.activate()
+	case " ":
+		return m.activate()
+
+	default:
+		// If we're in terminal mode, let the terminal input handle it.
+		if m.state == scrTerminal || m.termActive {
+			if key.String() == "enter" {
+				return m.runEmbeddedCmd()
+			}
+			var cmd tea.Cmd
+			m.terminal, cmd = m.terminal.Update(key)
+			return m, cmd
+		}
+		// If form is active, let the form input handle it.
+		if m.state == scrApply || m.state == scrBackup || m.state == scrRestore {
+			if key.String() == "enter" {
+				return m.executeForm()
+			}
+			var cmd tea.Cmd
+			m.formFile, cmd = m.formFile.Update(key)
+			return m, cmd
+		}
+		switch key.String() {
+		case "1", "2", "3", "4", "5", "6", "7", "8":
+			return m.numSelect(key.String())
 		}
 	}
-	return nil
+	return m, nil
 }
+
+func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		if m.state == scrWatch {
+			m.output.LineUp(3)
+		} else {
+			m.output.LineUp(1)
+		}
+	case tea.MouseButtonWheelDown:
+		if m.state == scrWatch {
+			m.output.LineDown(3)
+		} else {
+			m.output.LineDown(1)
+		}
+	case tea.MouseButtonLeft:
+		return m.clickAt(msg.X, msg.Y)
+	}
+	return m, nil
+}
+
+// ---- Navigation -----------------------------------------------------------
+
+func (m *Model) tabNavigate() (tea.Model, tea.Cmd) {
+	if m.state == scrMenu {
+		// Tab cycles through button rows, then to terminal.
+		flat := flatButtons()
+		idx := m.buttonRow*len(menuButtons[0]) + m.buttonCol
+		idx++
+		if idx-1 < 0 {
+			idx = 0
+		}
+		if idx >= len(flat) {
+			// Move to terminal input.
+			m.state = scrTerminal
+			return m, m.terminal.Focus()
+		}
+		m.buttonRow = idx / len(menuButtons[0])
+		m.buttonCol = idx % len(menuButtons[0])
+		return m, nil
+	}
+	if m.state == scrTerminal {
+		m.state = scrMenu
+		m.terminal.Blur()
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m *Model) horizNavigate(dir string) (tea.Model, tea.Cmd) {
+	if dir == "left" {
+		if m.buttonCol > 0 {
+			m.buttonCol--
+		}
+	} else {
+		row := menuButtons[m.buttonRow]
+		if m.buttonCol < len(row)-1 {
+			m.buttonCol++
+		}
+	}
+	return m, nil
+}
+
+func (m *Model) vertNavigate(dir string) (tea.Model, tea.Cmd) {
+	if dir == "up" && m.buttonRow > 0 {
+		m.buttonRow--
+		if m.buttonCol >= len(menuButtons[m.buttonRow]) {
+			m.buttonCol = len(menuButtons[m.buttonRow]) - 1
+		}
+	}
+	if dir == "down" && m.buttonRow < len(menuButtons)-1 {
+		m.buttonRow++
+		if m.buttonCol >= len(menuButtons[m.buttonRow]) {
+			m.buttonCol = len(menuButtons[m.buttonRow]) - 1
+		}
+	}
+	return m, nil
+}
+
+func (m *Model) numSelect(key string) (tea.Model, tea.Cmd) {
+	flat := flatButtons()
+	idx := int(key[0] - '1')
+	if idx < 0 || idx >= len(flat) {
+		return m, nil
+	}
+	m.buttonRow = idx / len(menuButtons[0])
+	m.buttonCol = idx % len(menuButtons[0])
+	return m.activate()
+}
+
+func (m *Model) clickAt(x, y int) (tea.Model, tea.Cmd) {
+	// Y ranges: row 0 = header, row 1 = button row 0, row 2 = button row 1,
+	// then output, then terminal, then footer.
+	headerHeight := 1
+	if y == headerHeight {
+		m.buttonRow = 0
+		m.state = scrMenu
+		return m.resolveButtonClick(x, 0)
+	}
+	if y == headerHeight+1 {
+		m.buttonRow = 1
+		m.state = scrMenu
+		return m.resolveButtonClick(x, 1)
+	}
+	termY := m.height - 2
+	if y == termY || y == termY+1 {
+		m.state = scrTerminal
+		return m, m.terminal.Focus()
+	}
+	footerY := m.height - 1
+	if y == footerY && x < 30 {
+		if x < 10 {
+			return m.tabNavigate()
+		}
+		m.state = scrHelp
+		return m, nil
+	}
+	if y > footerY {
+		return m, nil
+	}
+	// Clicked output area → switch to terminal on double-click-like.
+	// Single click on output: stay in current state.
+	return m, nil
+}
+
+func (m *Model) resolveButtonClick(x int, row int) (tea.Model, tea.Cmd) {
+	// Scan across the rendered buttons to find which one was clicked.
+	var rendered []string
+	for _, b := range menuButtons[row] {
+		rendered = append(rendered, renderButton(b.label, false, m.theme))
+	}
+	rowText := strings.Join(rendered, buttonGap)
+	cursor := 0
+	for i, b := range menuButtons[row] {
+		btnStr := renderButton(b.label, false, m.theme) + buttonGap
+		w := lipgloss.Width(btnStr)
+		if x >= cursor && x < cursor+w {
+			m.buttonRow = row
+			m.buttonCol = i
+			m.state = scrMenu
+			return m.activate()
+		}
+		_ = rowText
+		cursor += w
+	}
+	return m, nil
+}
+
+func (m *Model) activate() (tea.Model, tea.Cmd) {
+	b := menuButtons[m.buttonRow][m.buttonCol]
+	switch b.label {
+	case "Apply Policy":
+		m.state = scrApply
+		m.formFile.Reset()
+		return m, m.formFile.Focus()
+	case "Guard Start":
+		return m.execGuardStart(), nil
+	case "Guard Stop":
+		return m.execGuardStop(), nil
+	case "Status":
+		m.state = scrStatus
+		return m, nil
+	case "Live Watch":
+		m.state = scrWatch
+		m.watchOn = true
+		m.updateWatch()
+		return m, nil
+	case "Backup":
+		m.state = scrBackup
+		m.formFile.Reset()
+		return m, m.formFile.Focus()
+	case "Restore":
+		m.state = scrRestore
+		m.formFile.Reset()
+		return m, m.formFile.Focus()
+	}
+	return m, nil
+}
+
+func (m *Model) resetMenu() tea.Model {
+	m.state = scrMenu
+	return m
+}
+
+// ---- Forms ----------------------------------------------------------------
+
+func (m *Model) executeForm() (tea.Model, tea.Cmd) {
+	switch m.state {
+	case scrApply:
+		return m.execApply()
+	case scrBackup:
+		return m.execBackup()
+	case scrRestore:
+		return m.execRestore()
+	}
+	return m, nil
+}
+
+func (m *Model) execApply() (tea.Model, tea.Cmd) {
+	path := strings.TrimSpace(m.formFile.Value())
+	if path == "" {
+		path = "examples/workstation-audit.yaml"
+	}
+	enforcerName := "audit"
+	if m.formEnforcer == 1 {
+		enforcerName = "nftables"
+	}
+	out := runCmd("firewall-cli", "--enforcer", enforcerName, "policy", "apply", "--confirm", path)
+	m.addLog(out)
+	return m.resetMenu(), nil
+}
+
+func (m *Model) execBackup() (tea.Model, tea.Cmd) {
+	path := strings.TrimSpace(m.formFile.Value())
+	args := []string{"backup"}
+	if path != "" {
+		args = append(args, "--output", path)
+	}
+	out := runCmd("firewall-cli", args...)
+	m.addLog(out)
+	return m.resetMenu(), nil
+}
+
+func (m *Model) execRestore() (tea.Model, tea.Cmd) {
+	path := strings.TrimSpace(m.formFile.Value())
+	if path == "" {
+		m.addLog("error: --source PATH required")
+		return m.resetMenu(), nil
+	}
+	out := runCmd("firewall-cli", "restore", "--source", path)
+	m.addLog(out)
+	return m.resetMenu(), nil
+}
+
+func (m *Model) execGuardStart() tea.Model {
+	out := runCmd("firewall-cli", "guard", "start")
+	m.addLog(out)
+	return m.resetMenu()
+}
+
+func (m *Model) execGuardStop() tea.Model {
+	out := runCmd("firewall-cli", "guard", "stop")
+	m.addLog(out)
+	return m.resetMenu()
+}
+
+func (m *Model) execGuardUnban(ip string) tea.Model {
+	out := runCmd("firewall-cli", "guard", "unban", ip)
+	m.addLog(out)
+	return m.resetMenu()
+}
+
+// ---- Embedded terminal ----------------------------------------------------
+
+func (m *Model) runEmbeddedCmd() (tea.Model, tea.Cmd) {
+	command := strings.TrimSpace(m.terminal.Value())
+	if command == "" {
+		m.terminal.Reset()
+		return m, nil
+	}
+	m.addLog("$> " + command)
+	out := shellCmd(command)
+	m.addLog(out)
+	m.terminal.Reset()
+	return m, nil
+}
+
+func shellCmd(command string) string {
+	parts := strings.Fields(command)
+	if len(parts) == 0 {
+		return ""
+	}
+	cmd := exec.Command(parts[0], parts[1:]...)
+	output, _ := cmd.CombinedOutput()
+	return strings.TrimSpace(string(output))
+}
+
+func runCmd(name string, args ...string) string {
+	exe, err := os.Executable()
+	if err == nil {
+		dir := filepath.Dir(exe)
+		if _, statErr := os.Stat(filepath.Join(dir, name)); statErr == nil {
+			name = filepath.Join(dir, name)
+		}
+	}
+	cmd := exec.Command(name, args...)
+	output, _ := cmd.CombinedOutput()
+	return strings.TrimSpace(string(output))
+}
+
+// ---- Logging ---------------------------------------------------------------
+
+func (m *Model) addLog(msg string) {
+	now := time.Now().Format("15:04:05")
+	for _, line := range strings.Split(msg, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		m.logLines = append(m.logLines, "["+now+"] "+line)
+	}
+	if len(m.logLines) > 500 {
+		m.logLines = m.logLines[len(m.logLines)-500:]
+	}
+	m.output.SetContent(strings.Join(m.logLines, "\n"))
+	m.output.GotoBottom()
+}
+
+// ---- Refresh ---------------------------------------------------------------
 
 func (m *Model) refresh() {
 	if m.collector != nil {
 		m.snapshot = m.collector.collect(m.ctx)
-		m.eventViewport.SetContent(m.renderEvents())
-		m.eventViewport.Height = m.height - 7
-		m.eventViewport.GotoBottom()
 	}
 }
 
-// View renders the full dashboard in the DDoS layout.
-func (m *Model) View() string {
-	if m.width == 0 || m.height == 0 {
-		return "Loading…"
+func (m *Model) updateWatch() {
+	if !m.watchOn || m.collector == nil {
+		return
 	}
-	if m.showHelp {
-		return m.renderHelp()
-	}
-	theme := m.theme
-	now := m.snapshot.Time.Format("15:04:05")
+	m.refresh()
+	m.output.SetContent(m.renderWatch())
+	m.output.GotoBottom()
+}
 
-	header := theme.headerStyle().
-		Width(m.width).
-		Render(lipgloss.JoinHorizontal(lipgloss.Left,
-			"FIREWALL DASHBOARD",
-			strings.Repeat(" ", m.width-40),
+func (m *Model) updateGuard() {
+	m.output.SetContent(m.renderGuardPanel())
+	m.output.GotoBottom()
+}
+
+// ---- View -----------------------------------------------------------------
+
+func (m *Model) View() string {
+	if m.width == 0 {
+		return "Initialising…"
+	}
+	header := m.renderHeader()
+	buttons := m.renderButtonBar()
+	var body string
+	switch m.state {
+	case scrApply, scrBackup, scrRestore:
+		body = m.renderForm()
+	case scrWatch:
+		body = m.renderWatch()
+	case scrGuard:
+		body = m.renderGuardPanel()
+	case scrStatus:
+		body = m.renderStatusView()
+	case scrHelp:
+		body = m.renderHelpView()
+	default:
+		body = m.output.View()
+	}
+	footer := m.renderFooter()
+	return lipgloss.JoinVertical(lipgloss.Left, header, buttons, body, footer)
+}
+
+func (m *Model) renderHeader() string {
+	now := time.Now().Format("15:04:05")
+	return m.theme.headerStyle().Width(m.width).Render(
+		lipgloss.JoinHorizontal(lipgloss.Left,
+			"FIREWALL CONTROL CENTRE ",
+			m.enforcerBadge(),
+			strings.Repeat(" ", maxInt(0, m.width-45)),
 			now,
 		))
-
-	statusStrip := theme.statusBarStyle(m.statusLevel()).
-		Render(fmt.Sprintf(" %s   ·   %s   ·   revision %d", strings.ToUpper(m.snapshot.Capability), m.modeSummary(), m.snapshot.Status.ActiveRevision))
-
-	leftWidth := 46
-	rightWidth := m.width - leftWidth - 3
-
-	left := theme.panelStyle(m.active == panelStatus).Width(leftWidth).Render(
-		lipgloss.JoinVertical(lipgloss.Left,
-			theme.sectionStyle("STATUS"),
-			theme.statRow("Revision:", fmt.Sprintf("%d", m.snapshot.Status.ActiveRevision), levelLow)+"\n",
-			theme.statRow("Last known:", fmt.Sprintf("%d", m.snapshot.Status.LastKnownGoodRevision), levelLow)+"\n",
-			theme.statRow("Confirmation:", m.confirmationSummary(), m.confirmationLevel())+"\n",
-			theme.statRow("Guard bans:", fmt.Sprintf("%d", len(m.snapshot.Bans)), m.banLevel())+"\n\n",
-			theme.sectionStyle("STATS"),
-			m.renderStats()+"\n\n",
-			theme.sectionStyle("BANS"),
-			m.renderBans(),
-		),
-	)
-
-	right := theme.panelStyle(m.active == panelEvents).Width(rightWidth).Render(
-		lipgloss.JoinVertical(lipgloss.Left,
-			theme.sectionStyle("LIVE LOG"),
-			m.eventViewport.View(),
-		),
-	)
-
-	if m.isEmpty() {
-		right = theme.panelStyle(true).Width(rightWidth).Render(m.renderSystemInfo())
-	}
-
-	cols := lipgloss.JoinHorizontal(lipgloss.Top, left, right)
-
-	activePanel := "STATS"
-	if m.active == panelEvents {
-		activePanel = "LOG"
-	}
-	controls := theme.footerStyle().Render(
-		lipgloss.JoinHorizontal(lipgloss.Left,
-			"[Tab] switch  ",
-			"[F] theme  ",
-			"[?] help  ",
-			"[Q] quit",
-			strings.Repeat(" ", maxInt(0, m.width-60)),
-			fmt.Sprintf("panel: %s  ·  %d events", activePanel, len(m.snapshot.Events)),
-		),
-	)
-
-	return lipgloss.JoinVertical(lipgloss.Left, header, statusStrip, cols, controls)
 }
 
-// renderHelp shows a full-screen keybinding reference.
-func (m *Model) renderHelp() string {
-	theme := m.theme
-	header := theme.headerStyle().Width(m.width).
-		Render(lipgloss.JoinHorizontal(lipgloss.Left, "HELP", strings.Repeat(" ", maxInt(0, m.width-16)), m.snapshot.Time.Format("15:04:05")))
-
-	lines := []string{
-		"",
-		"  KEYBOARD",
-		"  ────────",
-		"  Tab / → / ←      switch between STATS and LOG panels",
-		"  ↑ / ↓            scroll the live log",
-		"  F                cycle theme (dark, light, neon, matrix)",
-		"  ? or H           show / hide this help",
-		"  Q / Ctrl+C / Esc quit",
-		"",
-		"  MOUSE",
-		"  ─────",
-		"  click left half  select the STATS panel",
-		"  click right half select the LOG panel",
-		"  scroll wheel     scroll the live log",
-		"",
-		"  Press Q to quit, or ? to go back.",
-		"",
+func (m *Model) enforcerBadge() string {
+	if m.snapshot.Capability == "nftables" {
+		return lipgloss.NewStyle().Foreground(m.theme.Success).Render("● nftables")
 	}
-	body := theme.panelStyle(false).Width(m.width - 4).Render(strings.Join(lines, "\n"))
-	return lipgloss.JoinVertical(lipgloss.Left, header, body)
+	return lipgloss.NewStyle().Foreground(m.theme.TextMuted).Render("○ audit")
 }
 
-// isEmpty reports whether the host has no applied policy and no activity, so
-// the dashboard can guide the user instead of showing blank panels.
-func (m *Model) isEmpty() bool {
-	return m.snapshot.Status.ActiveRevision == 0 && len(m.snapshot.Events) == 0
+func (m *Model) renderButtonBar() string {
+	var lines []string
+	for rowIdx, row := range menuButtons {
+		var parts []string
+		for colIdx, b := range row {
+			active := m.state == scrMenu && m.buttonRow == rowIdx && m.buttonCol == colIdx
+			parts = append(parts, renderButton(b.label, active, m.theme))
+		}
+		lines = append(lines, strings.Join(parts, buttonGap))
+	}
+	return lipgloss.NewStyle().Padding(0, 2).Render(strings.Join(lines, "\n"))
 }
 
-// renderSystemInfo shows always-available host facts when no policy has been
-// applied yet, so the dashboard is useful immediately.
-func (m *Model) renderSystemInfo() string {
-	theme := m.theme
-	sys := m.snapshot.System
-	lines := []string{
-		theme.sectionStyle("SYSTEM"),
-		theme.statRow("Host:", sys.Hostname, levelLow),
-		theme.statRow("OS:", sys.OS+"/"+sys.Architecture, levelLow),
-		theme.statRow("Kernel:", sys.Kernel, levelLow),
-		theme.statRow("Uptime:", sys.Uptime, levelLow),
-		"",
-		theme.sectionStyle("FIREWALL"),
-		theme.statRow("Backend:", strings.ToUpper(m.snapshot.Capability), levelLow),
-		theme.statRow("nftables:", sys.NFTables, nftLevel(sys.NFTables)),
-		theme.statRow("Conntrack:", sys.Conntrack, conntrackLevel(sys.Conntrack)),
-		theme.statRow("Listening ports:", fmt.Sprintf("%d", sys.Ports), levelMid),
-		"",
-		"  Apply a policy to start enforcing rules:",
-		theme.valueStyle("  sudo firewall-cli --enforcer=nftables policy apply --confirm policy.yaml", levelLow),
+func (m *Model) renderForm() string {
+	var sb strings.Builder
+	switch m.state {
+	case scrApply:
+		sb.WriteString(m.theme.sectionStyle("APPLY POLICY") + "\n\n")
+		sb.WriteString("File:  ")
+		sb.WriteString(m.formFile.View())
+		sb.WriteString("\n\nEnforcer:  ")
+		m.writeToggle(&sb, "audit", "nftables", &m.formEnforcer)
+		sb.WriteString("\n\n  [Enter] execute    [Esc] back")
+	case scrBackup:
+		sb.WriteString(m.theme.sectionStyle("BACKUP") + "\n\n")
+		sb.WriteString("Path (optional):  ")
+		sb.WriteString(m.formFile.View())
+		sb.WriteString("\n\n  [Enter] execute    [Esc] back")
+	case scrRestore:
+		sb.WriteString(m.theme.sectionStyle("RESTORE") + "\n\n")
+		sb.WriteString("Source path:  ")
+		sb.WriteString(m.formFile.View())
+		sb.WriteString("\n\n  [Enter] execute    [Esc] back")
+	}
+	return m.theme.panelStyle(false).Width(m.width - 4).Render(sb.String())
+}
+
+func (m *Model) writeToggle(sb *strings.Builder, left, right string, value *int) {
+	lStyle := m.theme.textStyle()
+	rStyle := m.theme.textStyle()
+	if *value == 0 {
+		lStyle = lStyle.Bold(true).Foreground(m.theme.Accent)
+	} else {
+		rStyle = rStyle.Bold(true).Foreground(m.theme.Accent)
+	}
+	sb.WriteString(lStyle.Render("< " + left + " ") + " · " + rStyle.Render(" " + right + " >"))
+}
+
+func (m *Model) renderWatch() string {
+	var sb strings.Builder
+	sb.WriteString(m.theme.sectionStyle("LIVE WATCH") + "\n\n")
+	// Two columns: events | counters
+	events := m.renderCompactEvents()
+	counters := m.renderCompactStats()
+	sep := "  "
+	if len(m.snapshot.Events) == 0 {
+		sb.WriteString("Waiting for events…  |  " + counters)
+	} else {
+		sb.WriteString(events + sep + counters)
+	}
+	sb.WriteString("\n\n  [Esc] back    [R] refresh")
+	return sb.String()
+}
+
+func (m *Model) renderCompactEvents() string {
+	if len(m.snapshot.Events) == 0 {
+		return "No events"
+	}
+	var lines []string
+	start := 0
+	if len(m.snapshot.Events) > 10 {
+		start = len(m.snapshot.Events) - 10
+	}
+	for _, e := range m.snapshot.Events[start:] {
+		sevs := e.Severity
+		style := m.theme.textStyle()
+		if sevs == "warning" || sevs == "error" {
+			style = style.Foreground(m.theme.Danger)
+		}
+		lines = append(lines, style.Render(fmt.Sprintf("%s %-12s %s", e.Time.Format("15:04:05"), e.Kind, sevs)))
 	}
 	return strings.Join(lines, "\n")
 }
 
-func nftLevel(status string) level {
-	if status == "available" {
-		return levelLow
-	}
-	return levelMid
-}
-
-func conntrackLevel(status string) level {
-	if status == "active" {
-		return levelLow
-	}
-	return levelMid
-}
-
-func (m *Model) modeSummary() string {
-	s := m.snapshot.Status
-	switch {
-	case s.ActiveRevision == 0:
-		return "no policy applied"
-	case s.PendingConfirmation:
-		return "confirm pending"
-	default:
-		return "enforced"
-	}
-}
-
-func (m *Model) statusLevel() level {
-	s := m.snapshot.Status
-	if s.PendingConfirmation {
-		return levelHigh
-	}
-	if s.ActiveRevision == 0 {
-		return levelMid
-	}
-	return levelLow
-}
-
-func (m *Model) confirmationSummary() string {
-	if m.snapshot.Status.PendingConfirmation {
-		return "PENDING"
-	}
-	return "none"
-}
-
-func (m *Model) confirmationLevel() level {
-	if m.snapshot.Status.PendingConfirmation {
-		return levelMid
-	}
-	return levelLow
-}
-
-func (m *Model) banLevel() level {
-	switch n := len(m.snapshot.Bans); {
-	case n >= 5:
-		return levelHigh
-	case n >= 1:
-		return levelMid
-	default:
-		return levelLow
-	}
-}
-
-func (m *Model) eventLevel() level {
-	switch len(m.snapshot.Events) {
-	case 0:
-		return levelLow
-	default:
-		return levelMid
-	}
-}
-
-func (m *Model) renderStats() string {
+func (m *Model) renderCompactStats() string {
 	if len(m.snapshot.Stats) == 0 {
-		return "  No rule counters\n  (audit backend or idle nftables)"
+		return "No counters"
 	}
-	var b strings.Builder
-	for _, item := range m.snapshot.Stats {
-		b.WriteString(fmt.Sprintf("  %-18s %9d pkts\n", truncate(item.RuleID, 18), item.Packets))
+	var lines []string
+	for _, s := range m.snapshot.Stats {
+		lines = append(lines, fmt.Sprintf("%-18s %8d", truncate(s.RuleID, 18), s.Packets))
 	}
-	return strings.TrimRight(b.String(), "\n")
+	return strings.Join(lines, "\n")
 }
 
-func (m *Model) renderBans() string {
-	if len(m.snapshot.Bans) == 0 {
-		return "  No active bans"
-	}
-	return "  " + strings.Join(m.snapshot.Bans, "\n  ")
-}
-
-// renderEvents renders the live event log with severity-colored timestamps.
-func (m *Model) renderEvents() string {
-	if len(m.snapshot.Events) == 0 {
-		return "Waiting for events…"
-	}
-	var b strings.Builder
-	for _, event := range m.snapshot.Events {
-		line := fmt.Sprintf("%s  %-14s %s", event.Time.Format("15:04:05"), event.Kind, event.Severity)
-		switch event.Severity {
-		case "warning", "error":
-			b.WriteString(m.theme.valueStyle(line, levelHigh) + "\n")
-		case "notice":
-			b.WriteString(m.theme.valueStyle(line, levelMid) + "\n")
-		default:
-			b.WriteString(line + "\n")
+func (m *Model) renderGuardPanel() string {
+	var sb strings.Builder
+	sb.WriteString(m.theme.sectionStyle("GUARD") + "\n\n")
+	n := len(m.snapshot.Bans)
+	if n == 0 {
+		sb.WriteString("No active bans.\n")
+	} else {
+		sb.WriteString(fmt.Sprintf("%d active ban(s):\n\n", n))
+		for i, ip := range m.snapshot.Bans {
+			m.writeClickableLine(&sb, ip, i)
 		}
 	}
-	return strings.TrimRight(b.String(), "\n")
+	sb.WriteString("\n\n  [Esc] back")
+	return m.theme.panelStyle(false).Width(m.width - 4).Render(sb.String())
 }
 
-func truncate(value string, max int) string {
-	if len(value) <= max {
-		return value
+func (m *Model) writeClickableLine(sb *strings.Builder, ip string, idx int) {
+	style := m.theme.textStyle()
+	if idx%2 == 1 {
+		style = style.Foreground(m.theme.TextMuted)
 	}
-	return value[:max-1] + "…"
+	sb.WriteString("  " + style.Render(ip) + "\n")
+}
+
+func (m *Model) renderStatusView() string {
+	var sb strings.Builder
+	s := m.snapshot.Status
+	sb.WriteString(m.theme.sectionStyle("STATUS") + "\n\n")
+	fmt.Fprintf(&sb, "Revision:        %d\n", s.ActiveRevision)
+	fmt.Fprintf(&sb, "Last known good: %d\n", s.LastKnownGoodRevision)
+	if s.PendingConfirmation {
+		sb.WriteString("Confirmation:    PENDING\n")
+	} else {
+		sb.WriteString("Confirmation:    —\n")
+	}
+	sb.WriteString("\n" + m.theme.sectionStyle("NETWORK") + "\n\n")
+	fmt.Fprintf(&sb, "Listening ports: %d\n", m.snapshot.System.Ports)
+	fmt.Fprintf(&sb, "nftables:        %s\n", m.snapshot.System.NFTables)
+	fmt.Fprintf(&sb, "Conntrack:       %s\n", m.snapshot.System.Conntrack)
+	sb.WriteString("\n  [Esc] back")
+	return m.theme.panelStyle(false).Width(m.width - 4).Render(sb.String())
+}
+
+func (m *Model) renderHelpView() string {
+	var sb strings.Builder
+	sb.WriteString(m.theme.sectionStyle("HELP") + "\n\n")
+	for _, line := range []string{
+		"↑↓ ← →    navigate button bar",
+		"Tab       cycle: buttons → terminal",
+		"Enter     activate selected button / run command",
+		"1-8       quick-select button by number",
+		"F         cycle theme (dark, light, neon, matrix)",
+		"?         show / hide this help",
+		"Q / Esc   back to menu or quit",
+		"Mouse     click buttons, scroll output, click terminal",
+		"",
+		"Embedded terminal: type any command, Enter to run.",
+		"Works like a normal shell inside the control panel.",
+	} {
+		sb.WriteString("  " + line + "\n")
+	}
+	return m.theme.panelStyle(false).Width(m.width - 4).Render(sb.String())
+}
+
+func (m *Model) renderFooter() string {
+	flat := flatButtons()
+	total := len(flat)
+	footer := fmt.Sprintf("[Tab] menu  [F] theme  [?] help  [Q] quit    %d/%d buttons above",
+		m.buttonRow*len(menuButtons[0])+m.buttonCol+1, total)
+	return m.theme.footerStyle().Render(footer)
+}
+
+// ---- Helpers ---------------------------------------------------------------
+
+func renderButton(label string, active bool, theme Theme) string {
+	if active {
+		return lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("0")).
+			Background(theme.Accent).
+			Padding(0, 2).
+			Render(label)
+	}
+	return lipgloss.NewStyle().
+		Foreground(theme.Text).
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(theme.Border).
+		Padding(0, 1).
+		Render(label)
+}
+
+func flatButtons() []button {
+	var result []button
+	for _, row := range menuButtons {
+		result = append(result, row...)
+	}
+	return result
+}
+
+func (t Theme) textStyle() lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(t.Text)
 }
 
 func maxInt(a, b int) int {
@@ -407,4 +832,11 @@ func maxInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func truncate(value string, max int) string {
+	if len(value) <= max {
+		return value
+	}
+	return value[:max-1] + "…"
 }
