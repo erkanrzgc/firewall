@@ -27,7 +27,6 @@ import (
 	"github.com/erkanrzgc/firewall/internal/policy"
 	"github.com/erkanrzgc/firewall/internal/service"
 	"github.com/erkanrzgc/firewall/internal/store"
-	"github.com/erkanrzgc/firewall/internal/tui"
 	"gopkg.in/yaml.v3"
 )
 
@@ -59,10 +58,11 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return c.fail(ExitInvalidInput, err)
 	}
 	if len(remaining) == 0 {
-		c.usage()
-		return ExitInvalidInput
+		return c.runMenu(ctx)
 	}
 	switch remaining[0] {
+	case "menu":
+		return c.runMenu(ctx)
 	case "version":
 		return c.write(map[string]string{"version": Version}, "version\t"+Version)
 	case "doctor":
@@ -89,8 +89,6 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return c.scan(ctx, remaining[1:])
 	case "ui":
 		return c.ui(ctx, remaining[1:])
-	case "dashboard":
-		return c.dashboard(ctx)
 	case "help", "-h", "--help":
 		c.usage()
 		return ExitOK
@@ -879,18 +877,6 @@ func (c *CLI) openStore() (*store.Store, error) {
 	return store.Open(c.state, store.Options{})
 }
 
-func (c *CLI) dashboard(ctx context.Context) int {
-	program := tui.New(tui.Options{State: c.state, Enforcer: c.enforcer})
-	if _, err := program.Run(); err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return ExitInterrupted
-		}
-		return c.fail(ExitInternal, err)
-	}
-	_ = ctx
-	return ExitOK
-}
-
 func (c *CLI) write(value any, table string) int {
 	switch c.format {
 	case "json":
@@ -948,6 +934,7 @@ func (c *CLI) usage() {
 	_, _ = fmt.Fprintln(c.stdout, `Usage: firewall-cli [--output table|json|yaml] [--state PATH] [--enforcer audit|nftables] COMMAND
 
 Commands:
+  menu                           Open interactive menu (default when no args)
   doctor                         Check runtime prerequisites
   status                         Show revision and confirmation state
   capabilities                   Show probed platform capabilities
@@ -965,7 +952,6 @@ Commands:
   inspect packets                Capture packet metadata only (Linux)
   scan                           Bounded TCP connect scan of one target
   ui                             Start the optional local console (if built)
-  dashboard                      Open the terminal dashboard (mouse support)
   version                        Print version`)
 }
 
