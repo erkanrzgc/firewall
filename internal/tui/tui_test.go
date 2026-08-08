@@ -38,16 +38,18 @@ func TestEmptyStateShowsQuickstart(t *testing.T) {
 	model.width = 110
 	model.height = 30
 	model.snapshot.Time = time.Now()
+	model.snapshot.System = SystemInfo{Hostname: "demo", OS: "linux", Architecture: "amd64", Kernel: "6.8.0", NFTables: "available", Conntrack: "active", Ports: 3}
 	view := model.View()
 	for _, want := range []string{
-		"HOŞ GELDİN",
-		"policy init",
-		"policy apply",
-		"policy confirm",
-		"firewall-guard",
+		"SYSTEM",
+		"Host:",
+		"Kernel:",
+		"Backend:",
+		"nftables:",
+		"Listening ports:",
 	} {
 		if !strings.Contains(view, want) {
-			t.Errorf("quickstart missing %q:\n%s", want, view)
+			t.Errorf("system info missing %q:\n%s", want, view)
 		}
 	}
 }

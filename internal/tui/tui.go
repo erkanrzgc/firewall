@@ -204,7 +204,7 @@ func (m *Model) View() string {
 	)
 
 	if m.isEmpty() {
-		right = theme.panelStyle(true).Width(rightWidth).Render(m.renderQuickstart())
+		right = theme.panelStyle(true).Width(rightWidth).Render(m.renderSystemInfo())
 	}
 
 	cols := lipgloss.JoinHorizontal(lipgloss.Top, left, right)
@@ -262,35 +262,42 @@ func (m *Model) isEmpty() bool {
 	return m.snapshot.Status.ActiveRevision == 0 && len(m.snapshot.Events) == 0
 }
 
-// renderQuickstart shows a step-by-step "how to start" guide when the host has
-// no policy applied yet.
-func (m *Model) renderQuickstart() string {
+// renderSystemInfo shows always-available host facts when no policy has been
+// applied yet, so the dashboard is useful immediately.
+func (m *Model) renderSystemInfo() string {
 	theme := m.theme
+	sys := m.snapshot.System
 	lines := []string{
-		theme.sectionStyle("HOŞ GELDİN"),
+		theme.sectionStyle("SYSTEM"),
+		theme.statRow("Host:", sys.Hostname, levelLow),
+		theme.statRow("OS:", sys.OS+"/"+sys.Architecture, levelLow),
+		theme.statRow("Kernel:", sys.Kernel, levelLow),
+		theme.statRow("Uptime:", sys.Uptime, levelLow),
 		"",
-		"Henüz bir firewall policy uygulanmamış.",
-		"Bu panel, aşağıdaki adımlarla dolar:",
+		theme.sectionStyle("FIREWALL"),
+		theme.statRow("Backend:", strings.ToUpper(m.snapshot.Capability), levelLow),
+		theme.statRow("nftables:", sys.NFTables, nftLevel(sys.NFTables)),
+		theme.statRow("Conntrack:", sys.Conntrack, conntrackLevel(sys.Conntrack)),
+		theme.statRow("Listening ports:", fmt.Sprintf("%d", sys.Ports), levelMid),
 		"",
-		"  1) Policy oluştur:",
-		theme.valueStyle("     firewall-cli policy init --profile server --name sunucum > policy.yaml", levelLow),
-		"",
-		"  2) Dry-run dene (root):",
-		theme.valueStyle("     sudo firewall-cli --enforcer=nftables policy simulate policy.yaml", levelLow),
-		"",
-		"  3) Uygula (root):",
-		theme.valueStyle("     sudo firewall-cli --enforcer=nftables policy apply policy.yaml", levelLow),
-		"",
-		"  4) Dönen TOKEN ile onayla:",
-		theme.valueStyle("     firewall-cli policy confirm TOKEN", levelLow),
-		"",
-		"  5) Brute-force koruması (guard):",
-		theme.valueStyle("     sudo firewall-guard --config=examples/guard.yaml", levelLow),
-		"",
-		"Buradaki tüm bilgiler her 250ms'de canlı güncellenir.",
-		"İstediğin an ? ile yardım, Q ile çıkış yapabilirsin.",
+		"  Apply a policy to start enforcing rules:",
+		theme.valueStyle("  sudo firewall-cli --enforcer=nftables policy apply --confirm policy.yaml", levelLow),
 	}
 	return strings.Join(lines, "\n")
+}
+
+func nftLevel(status string) level {
+	if status == "available" {
+		return levelLow
+	}
+	return levelMid
+}
+
+func conntrackLevel(status string) level {
+	if status == "active" {
+		return levelLow
+	}
+	return levelMid
 }
 
 func (m *Model) modeSummary() string {
