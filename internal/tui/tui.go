@@ -150,7 +150,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = ev.Width
 		m.height = ev.Height
 		m.output.Width = ev.Width - 4
-		m.output.Height = ev.Height - 7
+		m.output.Height = ev.Height - 8 // header(1)+guide(1)+buttons(2)+compact terminal(1)+footer(1)+pad(2)
 		return m, nil
 
 	case tickMsg:
@@ -218,6 +218,20 @@ func (m *Model) handleKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "tab":
 		return m.tabNavigate()
+	case "shift+tab":
+		m.state = scrMenu
+		m.terminal.Blur()
+		return m, nil
+	case "t":
+		if m.state == scrMenu {
+			m.state = scrTerminal
+			return m, m.terminal.Focus()
+		}
+		if m.state == scrTerminal {
+			m.state = scrMenu
+			m.terminal.Blur()
+			return m, nil
+		}
 	case "left", "right":
 		if m.state != scrMenu {
 			return m, nil
@@ -660,9 +674,7 @@ func (m *Model) renderTerminal() string {
 	}
 	return lipgloss.NewStyle().
 		Foreground(m.theme.TextMuted).
-		Padding(0, 1).
-		Width(m.width - 4).
-		Render("$> " + m.terminal.Placeholder + "  (Tab to focus, Enter to run)")
+		Render("[ T: open terminal ]")
 }
 
 func (m *Model) renderHeader() string {
@@ -682,7 +694,7 @@ func (m *Model) enforcerBadge() string {
 }
 
 func (m *Model) renderButtonBar() string {
-	guide := lipgloss.NewStyle().Foreground(m.theme.TextMuted).Render("  ↑↓←→ navigate   Tab:terminal   1-7:select   Enter:activate   F:theme   ?:help   Q:quit")
+	guide := lipgloss.NewStyle().Foreground(m.theme.TextMuted).Render("  Tab:cycle  T:terminal  ↑↓←→:navigate  Enter:select  F:theme  Q:quit")
 	var lines []string
 	lines = append(lines, guide, "")
 	for rowIdx, row := range menuButtons {
@@ -827,7 +839,8 @@ func (m *Model) renderHelpView() string {
 	for _, line := range []string{
 		"↑↓ ← →    navigate button bar",
 		"Tab       cycle: buttons → terminal",
-		"Enter     activate selected button / run command",
+		"T         jump directly to terminal / back",
+		"Enter     activate button / run command",
 		"1-8       quick-select button by number",
 		"F         cycle theme (dark, light, neon, matrix)",
 		"?         show / hide this help",
@@ -844,8 +857,11 @@ func (m *Model) renderHelpView() string {
 
 func (m *Model) renderFooter() string {
 	flat := flatButtons()
-	footer := fmt.Sprintf("[Tab] menu  [F] theme  [?] help  [Q] quit    %d/%d",
-		flatIndex(m.buttonRow, m.buttonCol)+1, len(flat))
+	right := fmt.Sprintf("%d/%d", flatIndex(m.buttonRow, m.buttonCol)+1, len(flat))
+	if m.state == scrTerminal {
+		right = "TERMINAL ACTIVE — type then Enter, T to exit"
+	}
+	footer := fmt.Sprintf("[Tab] cycle  [T] terminal  [F] theme  [?] help  [Q] quit    %s", right)
 	return m.theme.footerStyle().Render(footer)
 }
 
