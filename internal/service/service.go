@@ -53,6 +53,15 @@ func (s *Service) Plan(ctx context.Context, desired *policy.Policy) (policy.Plan
 	return policy.BuildPlan(current, desired)
 }
 
+// Simulate validates the policy against the enforcer's kernel syntax without
+// applying any changes.
+func (s *Service) Simulate(ctx context.Context, p *policy.Policy) error {
+	if err := s.Validate(ctx, p); err != nil {
+		return err
+	}
+	return s.enforcer.Simulate(ctx, p)
+}
+
 func (s *Service) Apply(ctx context.Context, request ApplyRequest) (store.ApplyResult, error) {
 	if request.ConfirmTimeout == 0 {
 		request.ConfirmTimeout = 120 * time.Second

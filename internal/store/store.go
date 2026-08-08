@@ -122,6 +122,18 @@ func Open(path string, options Options) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
+// Backup writes a consistent snapshot of the database to the given path using
+// SQLite's VACUUM INTO, which is safe to run while the store is open.
+func (s *Store) Backup(ctx context.Context, destination string) error {
+	if destination == "" {
+		return fmt.Errorf("backup path is required")
+	}
+	if _, err := s.db.ExecContext(ctx, "VACUUM INTO ?", destination); err != nil {
+		return fmt.Errorf("backup database: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) init(ctx context.Context) error {
 	const schema = `
 CREATE TABLE IF NOT EXISTS revisions (

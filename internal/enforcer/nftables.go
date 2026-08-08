@@ -106,6 +106,22 @@ func (NFTables) Health(ctx context.Context) error {
 	return nil
 }
 
+// Simulate renders the policy and validates the ruleset with nft in check
+// mode (-c), which parses without touching kernel state.
+func (NFTables) Simulate(ctx context.Context, p *policy.Policy) error {
+	ruleset, err := Render(p)
+	if err != nil {
+		return err
+	}
+	command := exec.CommandContext(ctx, "nft", "-c", "-f", "-")
+	command.Stdin = strings.NewReader(ruleset)
+	output, err := command.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("nftables simulation: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return nil
+}
+
 // Hash fingerprints the owned nftables table. Live packet counters are
 // stripped before hashing so transient traffic does not produce false drift.
 func (NFTables) Hash(ctx context.Context) (string, error) {
