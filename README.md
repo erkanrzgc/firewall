@@ -47,6 +47,8 @@ a full audit trail.
 | **Dynamic guard** | fail2ban-style source blocking — tails journald and log files, scores offenders, bans via kernel-timeout sets |
 | **Network visibility** | Socket inventory, bounded TCP connect scan, metadata-only packet observation (no payloads) |
 | **Operational tooling** | `stats`, `backup` / `restore`, systemd units, single-command install |
+| **Terminal dashboard** | Mouse + keyboard TUI with live status, stats, events, bans; 4 themes |
+| **Structured logging** | Rotating JSON logs to `/var/log/firewall/` + journald |
 | **Local console** | Optional loopback-only web UI with bootstrap token, CSRF, and strict CSP |
 
 ## Architecture
@@ -198,6 +200,7 @@ selects the SQLite database, `--enforcer audit|nftables` selects the backend
 | `inspect ports` | List local TCP/UDP sockets |
 | `inspect packets` | Capture packet metadata only (Linux) |
 | `scan` | Bounded TCP connect scan of one target |
+| `dashboard` | Open the terminal dashboard (mouse + keyboard, 4 themes) |
 | `ui` | Launch the optional local web console |
 | `version` | Print version |
 
@@ -277,6 +280,51 @@ sudo firewall-cli inspect packets --interface eth0 --count 100 --duration 30s
 # Bounded TCP connect scan (1 target, ≤1,024 ports, ≤128 concurrency)
 firewall-cli scan --target 192.0.2.10 --ports 22,80,443,8000-8010
 ```
+
+## Terminal dashboard
+
+`firewall-cli dashboard` opens a full-screen terminal UI with mouse and
+keyboard support, modeled on the DDoS toolkit's Textual interface:
+
+```
+┌─ FIREWALL DASHBOARD ─────────────────────────────────────────────┐
+│ STATUS            │ LIVE EVENTS                                    │
+│ revision: 3       │ 14:32:01  policy.apply  notice                  │
+│ drift: ✓ ok       │ 14:32:05  policy.drift  warning                 │
+│ guard: 3 bans     │ 14:32:10  policy.confirm notice                 │
+│ STATS             │                                                │
+│ allow-https 1.2K  │                                                │
+│ GUARD BANS        │                                                │
+│ 1.2.3.4  ssh      │                                                │
+└───────────────────┴────────────────────────────────────────────────┘
+```
+
+| Key | Action |
+|---|---|
+| `Tab` / `Shift+Tab` | Switch panel |
+| `↑` / `↓` / mouse wheel | Scroll |
+| `F` | Cycle theme (dark → light → neon → matrix) |
+| `Q` / `Ctrl+C` | Quit |
+
+The dashboard polls the state store, nftables counters, and guard bans every
+500 ms. Panels degrade gracefully when nftables or root privileges are
+unavailable.
+
+## Logging
+
+Operational and audit events are written as structured JSON to
+`/var/log/firewall/` (override with `FIREWALL_LOG_DIR` or `--log-dir`):
+
+```
+/var/log/firewall/
+├── agent.log    # agent: reconcile + drift detection
+├── guard.log    # guard: bans and alerts
+└── apply.log    # policy apply / confirm / rollback
+```
+
+Files rotate at 10 MiB and keep up to 5 backups. Under systemd the same events
+also flow to journald (`journalctl -u firewall-agent -f`), because daemons log
+to both the file and stderr.
 
 ## Security model
 
