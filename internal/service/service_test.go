@@ -13,10 +13,11 @@ import (
 )
 
 type mockEnforcer struct {
-	caps     policy.Capabilities
-	applyErr error
-	hash     string
-	hashErr  error
+	caps      policy.Capabilities
+	applyErr  error
+	hash      string
+	hashErr   error
+	simulateErr error
 }
 
 func (m *mockEnforcer) Capabilities(context.Context) policy.Capabilities { return m.caps }
@@ -26,6 +27,7 @@ func (m *mockEnforcer) Hash(context.Context) (string, error)             { retur
 func (m *mockEnforcer) Stats(context.Context) ([]enforcer.RuleStats, error) {
 	return nil, nil
 }
+func (m *mockEnforcer) Simulate(context.Context, *policy.Policy) error { return m.simulateErr }
 
 func testService(t *testing.T) *Service {
 	t.Helper()

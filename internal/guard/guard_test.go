@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -113,6 +115,72 @@ func TestDefaultConfigLoad(t *testing.T) {
 func TestGuardFormatDuration(t *testing.T) {
 	if got := formatDuration(90 * time.Second); got != "1m30s" {
 		t.Fatalf("unexpected duration: %s", got)
+	}
+}
+
+func TestBuildSources(t *testing.T) {
+	config := DefaultConfig()
+	sources := buildSources(config)
+	if len(sources) == 0 {
+		t.Fatal("expected sources")
+	}
+	journaldFound := false
+	for _, source := range sources {
+		switch source.(type) {
+		case JournaldSource:
+			journaldFound = true
+		case FileSource:
+		default:
+			t.Fatalf("unexpected source type: %T", source)
+		}
+	}
+	if !journaldFound {
+		t.Fatal("expected journald source from default config")
+	}
+}
+
+func TestFileSourceWithContextCancellation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "auth.log")
+	if err := os.WriteFile(path, []byte("Failed password for root from 1.2.3.4\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	source := FileSource{Path: path}
+	done := make(chan error, 1)
+	go func() {
+		err := source.Run(ctx, func(string) error { return nil })
+		done <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("file source did not stop on cancellation")
+	}
+}
+
+func TestBlockerBlockParsesBadAddress(t *testing.T) {
+	blocker := NewBlocker(context.Background())
+	if err := blocker.Block("not-an-address", "1m"); err == nil {
+		t.Fatal("expected error for invalid address")
+	}
+	if err := blocker.Unblock("not-an-address"); err == nil {
+		t.Fatal("expected error for invalid address")
+	}
+}
+
+func TestCompiledRuleDefaults(t *testing.T) {
+	config := DefaultConfig()
+	config.Rules = []RuleConfig{
+		{Name: "minimal", Pattern: `from (?P<ip>[\d.]+)`},
+	}
+	rules, err := CompileRules(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rules[0].Threshold != 5 || rules[0].Window != time.Minute || rules[0].Ban != config.BanDuration {
+		t.Fatalf("unexpected defaults: %+v", rules[0])
 	}
 }
 

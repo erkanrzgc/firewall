@@ -137,3 +137,41 @@ func TestDatabasePermissions(t *testing.T) {
 		t.Fatalf("database mode is %o, want 600", mode)
 	}
 }
+
+func TestBackup(t *testing.T) {
+	ctx := context.Background()
+	directory := t.TempDir()
+	statePath := filepath.Join(directory, "state.db")
+	s, err := Open(statePath, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	expected := int64(0)
+	if _, err := s.Apply(ctx, testPolicy(t), &expected, "backup-key", "token", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	backupPath := filepath.Join(directory, "backup.db")
+	if err := s.Backup(ctx, backupPath); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := Open(backupPath, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	status, err := restored.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.ActiveRevision != 1 {
+		t.Fatalf("backup lost state: %+v", status)
+	}
+	revision, err := restored.ActivePolicy(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revision.Hash == "" || revision.Number != 1 {
+		t.Fatalf("backup policy invalid: %+v", revision)
+	}
+}

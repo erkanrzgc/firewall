@@ -3,6 +3,7 @@ package enforcer
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
@@ -20,6 +21,9 @@ type Enforcer interface {
 	Hash(context.Context) (string, error)
 	// Stats returns per-rule packet/byte counters when the backend tracks them.
 	Stats(context.Context) ([]RuleStats, error)
+	// Simulate validates that the policy renders to a syntactically correct
+	// kernel ruleset without applying it. The audit backend cannot simulate.
+	Simulate(context.Context, *policy.Policy) error
 }
 
 type RuleStats struct {
@@ -77,6 +81,11 @@ func (Audit) Hash(context.Context) (string, error) { return "", nil }
 
 // Stats returns no counters for the audit backend.
 func (Audit) Stats(context.Context) ([]RuleStats, error) { return nil, nil }
+
+// Simulate is unsupported for the audit backend.
+func (Audit) Simulate(context.Context, *policy.Policy) error {
+	return fmt.Errorf("simulation requires a kernel enforcer")
+}
 
 func commandExists(name string) bool {
 	_, err := exec.LookPath(name)

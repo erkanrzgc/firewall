@@ -76,6 +76,10 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return c.stats(ctx)
 	case "guard":
 		return c.guard(ctx, remaining[1:])
+	case "backup":
+		return c.backup(ctx, remaining[1:])
+	case "restore":
+		return c.restore(ctx, remaining[1:])
 	case "inspect":
 		return c.inspect(ctx, remaining[1:])
 	case "scan":
@@ -239,6 +243,11 @@ func (c *CLI) policy(ctx context.Context, args []string) int {
 			return c.fail(ExitInvalidInput, fmt.Errorf("usage: policy plan FILE"))
 		}
 		return c.policyPlan(ctx, args[1])
+	case "simulate":
+		if len(args) != 2 {
+			return c.fail(ExitInvalidInput, fmt.Errorf("usage: policy simulate FILE"))
+		}
+		return c.policySimulate(ctx, args[1])
 	case "apply":
 		return c.policyApply(ctx, args[1:])
 	case "confirm":
@@ -313,6 +322,18 @@ func (c *CLI) policyPlan(ctx context.Context, file string) int {
 	}
 	human := strings.Join(lines, "\n")
 	return c.write(plan, human)
+}
+
+func (c *CLI) policySimulate(ctx context.Context, file string) int {
+	p, err := loadPolicy(file)
+	if err != nil {
+		return c.errorCode(err)
+	}
+	svc := service.New(nil, enforcer.New(c.enforcer))
+	if err := svc.Simulate(ctx, p); err != nil {
+		return c.errorCode(err)
+	}
+	return c.write(map[string]any{"simulated": true, "enforcer": c.enforcer}, "simulated\ttrue")
 }
 
 func (c *CLI) policyApply(ctx context.Context, args []string) int {
@@ -520,6 +541,60 @@ func (c *CLI) guardUnban(ctx context.Context, address string) int {
 	return c.write(map[string]any{"unbanned": address}, "unbanned\t"+address)
 }
 
+func (c *CLI) backup(ctx context.Context, args []string) int {
+	flags := flag.NewFlagSet("backup", flag.ContinueOnError)
+	flags.SetOutput(c.stderr)
+	output := flags.String("output", "", "backup destination path (default STATE.bak)")
+	if err := flags.Parse(args); err != nil {
+		return ExitInvalidInput
+	}
+	destination := *output
+	if destination == "" {
+		destination = c.state + ".bak"
+	}
+	s, err := c.openStore()
+	if err != nil {
+		return c.errorCode(err)
+	}
+	defer s.Close()
+	if err := s.Backup(ctx, destination); err != nil {
+		return c.errorCode(err)
+	}
+	return c.write(map[string]any{"backedUp": true, "path": destination}, "backed up\ttrue\npath\t"+destination)
+}
+
+func (c *CLI) restore(ctx context.Context, args []string) int {
+	flags := flag.NewFlagSet("restore", flag.ContinueOnError)
+	flags.SetOutput(c.stderr)
+	source := flags.String("source", "", "backup file to restore")
+	if err := flags.Parse(args); err != nil {
+		return ExitInvalidInput
+	}
+	if *source == "" {
+		return c.fail(ExitInvalidInput, fmt.Errorf("usage: restore --source FILE"))
+	}
+	// Validate the backup is a readable SQLite database before replacing state.
+	probe, err := store.Open(*source, store.Options{})
+	if err != nil {
+		return c.fail(ExitInvalidInput, fmt.Errorf("invalid backup database: %w", err))
+	}
+	if _, err := probe.Status(ctx); err != nil {
+		_ = probe.Close()
+		return c.fail(ExitInvalidInput, fmt.Errorf("backup is not a valid firewall state database: %w", err))
+	}
+	_ = probe.Close()
+	if err := os.Rename(*source, c.state); err != nil {
+		return c.errorCode(err)
+	}
+	// Open the restored store once to initialize any missing schema.
+	restored, err := store.Open(c.state, store.Options{})
+	if err != nil {
+		return c.errorCode(err)
+	}
+	_ = restored.Close()
+	return c.write(map[string]any{"restored": true, "path": c.state}, "restored\ttrue\npath\t"+c.state)
+}
+
 func (c *CLI) inspect(ctx context.Context, args []string) int {
 	if len(args) == 0 {
 		return c.fail(ExitInvalidInput, fmt.Errorf("usage: inspect ports|packets"))
@@ -699,12 +774,14 @@ Commands:
   status                         Show revision and confirmation state
   capabilities                   Show probed platform capabilities
   policy init|validate|plan      Create and inspect typed policies
+  policy simulate                Validate nftables syntax without applying
   policy apply|confirm|rollback  Safely change revision state
   policy drift                  Compare enforced kernel state to active revision
   policy export                  Export the active or selected revision
   events tail                    Read bounded audit events
   stats                          Show per-rule kernel counters (nftables)
   guard status|unban             Inspect and manage dynamic bans
+  backup|restore                 Snapshot and restore the state database
   inspect ports                  List local TCP/UDP sockets
   inspect packets                Capture packet metadata only (Linux)
   scan                           Bounded TCP connect scan of one target
