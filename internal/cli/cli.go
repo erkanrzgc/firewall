@@ -37,6 +37,7 @@ const (
 	ExitUnavailable  = 5
 	ExitPermission   = 6
 	ExitInternal     = 10
+	ExitInterrupted  = 130
 )
 
 const Version = "0.1.0-dev"
@@ -745,6 +746,8 @@ func (c *CLI) write(value any, table string) int {
 func (c *CLI) errorCode(err error) int {
 	var validation *policy.ValidationError
 	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return ExitInterrupted
 	case errors.As(err, &validation):
 		if c.format == "json" || c.format == "yaml" {
 			_ = c.write(validation, "")
@@ -762,6 +765,9 @@ func (c *CLI) errorCode(err error) int {
 }
 
 func (c *CLI) fail(code int, err error) int {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return ExitInterrupted
+	}
 	_, _ = fmt.Fprintln(c.stderr, "error:", err)
 	return code
 }

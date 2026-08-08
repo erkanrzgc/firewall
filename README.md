@@ -212,6 +212,7 @@ selects the SQLite database, `--enforcer audit|nftables` selects the backend
 | 5 | Capability or state unavailable |
 | 6 | Permission denied |
 | 10 | Internal or runtime error |
+| 130 | Interrupted (Ctrl+C) — exits cleanly without an error trace |
 
 ## Policy model
 
