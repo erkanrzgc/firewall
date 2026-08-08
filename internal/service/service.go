@@ -34,6 +34,11 @@ func (s *Service) Capabilities(ctx context.Context) policy.Capabilities {
 	return s.enforcer.Capabilities(ctx)
 }
 
+// EnforcerStats returns per-rule kernel counters from the active backend.
+func (s *Service) EnforcerStats(ctx context.Context) ([]enforcer.RuleStats, error) {
+	return s.enforcer.Stats(ctx)
+}
+
 func (s *Service) Validate(ctx context.Context, p *policy.Policy) error {
 	caps := s.Capabilities(ctx)
 	return policy.Validate(p, &caps)

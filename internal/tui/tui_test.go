@@ -1,0 +1,98 @@
+package tui
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+func TestModelRendersDashboard(t *testing.T) {
+	model := newModel(Options{State: "", Enforcer: "audit"})
+	model.width = 100
+	model.height = 30
+	model.snapshot.Time = time.Now()
+	view := model.View()
+	for _, want := range []string{
+		"FIREWALL DASHBOARD",
+		"STATUS",
+		"STATS",
+		"GUARD BANS",
+		"LIVE EVENTS",
+		"[Tab] switch",
+	} {
+		if !strings.Contains(view, want) {
+			t.Errorf("view missing %q:\n%s", want, view)
+		}
+	}
+}
+
+func TestModelKeyHandling(t *testing.T) {
+	model := newModel(Options{State: "", Enforcer: "audit"})
+	start := model.active
+	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyTab})
+	next := updated.(*Model).active
+	if next == start {
+		t.Fatalf("tab did not switch panel: %d", next)
+	}
+	// F cycles the theme.
+	themeBefore := model.theme.Name
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("f")})
+	model = updated.(*Model)
+	if model.theme.Name == themeBefore {
+		t.Fatalf("F did not cycle theme: %s", model.theme.Name)
+	}
+}
+
+func TestThemeCycle(t *testing.T) {
+	order := ThemeOrder()
+	for i, name := range order {
+		next := NextTheme(name)
+		expected := order[(i+1)%len(order)]
+		if next != expected {
+			t.Fatalf("NextTheme(%s) = %s, want %s", name, next, expected)
+		}
+	}
+}
+
+func TestTruncate(t *testing.T) {
+	if got := truncate("abcdef", 4); got != "abc…" {
+		t.Fatalf("unexpected truncate: %q", got)
+	}
+	if got := truncate("abc", 5); got != "abc" {
+		t.Fatalf("unexpected truncate: %q", got)
+	}
+}
+
+func TestRenderStatus(t *testing.T) {
+	model := newModel(Options{State: "", Enforcer: "audit"})
+	view := model.renderStatus()
+	if !strings.Contains(view, "Revision:") {
+		t.Fatalf("status missing revision: %q", view)
+	}
+}
+
+func TestRenderStatsEmpty(t *testing.T) {
+	model := newModel(Options{State: "", Enforcer: "audit"})
+	view := model.renderStats()
+	if view == "" {
+		t.Fatal("expected fallback message")
+	}
+}
+
+func TestRenderEventsEmpty(t *testing.T) {
+	model := newModel(Options{State: "", Enforcer: "audit"})
+	view := model.renderEvents()
+	if view == "" {
+		t.Fatal("expected fallback message")
+	}
+}
+
+func TestRenderBansEmpty(t *testing.T) {
+	model := newModel(Options{State: "", Enforcer: "audit"})
+	view := model.renderBans()
+	if view == "" {
+		t.Fatal("expected fallback message")
+	}
+}
