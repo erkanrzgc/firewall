@@ -16,6 +16,7 @@ ProtectHome=true
 PrivateTmp=true
 # The guard writes dynamic ban state and must reach journald plus nft.
 ReadWritePaths=/var/lib/firewall
+LogsDirectory=firewall
 # State directory must exist with restricted ownership.
 ExecStartPre=/usr/bin/install -d -m 0750 -o root -g root /var/lib/firewall
 # Allow reading systemd journal and invoking nft via the enforcer.

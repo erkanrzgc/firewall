@@ -17,6 +17,7 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+LogsDirectory=firewall
 ReadWritePaths=/var/lib/firewall
 # The agent needs access to the state DB only; nft execution is delegated to
 # the enforcer, so the agent itself needs no network admin capability.
