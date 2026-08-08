@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,6 +13,42 @@ import (
 	"github.com/erkanrzgc/firewall/internal/store"
 	"gopkg.in/yaml.v3"
 )
+
+func TestContextCancellationExitsCleanly(t *testing.T) {
+	var stderr bytes.Buffer
+	c := &CLI{stdout: &bytes.Buffer{}, stderr: &stderr, format: "table", enforcer: "audit"}
+	code := c.errorCode(context.Canceled)
+	if code != ExitInterrupted {
+		t.Fatalf("expected ExitInterrupted, got %d", code)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("context cancellation should not print an error, got: %q", stderr.String())
+	}
+}
+
+func TestFailSilencesContextCancellation(t *testing.T) {
+	var stderr bytes.Buffer
+	c := &CLI{stdout: &bytes.Buffer{}, stderr: &stderr}
+	code := c.fail(ExitInternal, context.Canceled)
+	if code != ExitInterrupted {
+		t.Fatalf("expected ExitInterrupted, got %d", code)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("fail should not print context cancellation, got: %q", stderr.String())
+	}
+}
+
+func TestFailPrintsOtherErrors(t *testing.T) {
+	var stderr bytes.Buffer
+	c := &CLI{stdout: &bytes.Buffer{}, stderr: &stderr}
+	code := c.fail(ExitInternal, errors.New("boom"))
+	if code != ExitInternal {
+		t.Fatalf("expected ExitInternal, got %d", code)
+	}
+	if stderr.Len() == 0 {
+		t.Fatal("expected error message on stderr")
+	}
+}
 
 func TestVersionCommand(t *testing.T) {
 	var stdout, stderr bytes.Buffer
