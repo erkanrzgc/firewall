@@ -59,6 +59,7 @@ func Render(p *policy.Policy) (string, error) {
 	}
 	authoritative := p.Spec.Mode == policy.ModeAuthoritative
 	var b strings.Builder
+	fmt.Fprintf(&b, "# %s\n", ownershipComment)
 	fmt.Fprintf(&b, "add table %s %s\n", tableFamily, tableName)
 	fmt.Fprintf(&b, "flush table %s %s\n", tableFamily, tableName)
 	fmt.Fprintf(&b, "table %s %s {\n", tableFamily, tableName)
@@ -89,7 +90,6 @@ func verdict(action policy.Action) string {
 func renderChain(b *strings.Builder, name, hook, chainVerdict string, rules []policy.Rule, direction policy.Direction) error {
 	fmt.Fprintf(b, "    chain %s {\n", name)
 	fmt.Fprintf(b, "        type filter hook %s priority filter; policy %s;\n", hook, chainVerdict)
-	fmt.Fprintf(b, "        comment %q\n", ownershipComment)
 	for _, r := range rulesInDirection(rules, direction) {
 		lines, err := renderRule(r)
 		if err != nil {
