@@ -23,6 +23,7 @@ import (
 	"github.com/erkanrzgc/firewall/internal/discovery"
 	"github.com/erkanrzgc/firewall/internal/enforcer"
 	"github.com/erkanrzgc/firewall/internal/guard"
+	"github.com/erkanrzgc/firewall/internal/logging"
 	"github.com/erkanrzgc/firewall/internal/policy"
 	"github.com/erkanrzgc/firewall/internal/service"
 	"github.com/erkanrzgc/firewall/internal/store"
@@ -368,6 +369,7 @@ func (c *CLI) policyApply(ctx context.Context, args []string) int {
 	if err != nil {
 		return c.errorCode(err)
 	}
+	c.logEvent("policy.apply", "revision", result.Revision.Number, "hash", result.Revision.Hash, "idempotencyKey", result.IdempotencyKey)
 	deadline := ""
 	if result.Revision.ConfirmationBy != nil {
 		deadline = result.Revision.ConfirmationBy.Format(time.RFC3339)
@@ -388,6 +390,7 @@ func (c *CLI) policyConfirm(ctx context.Context, token string) int {
 	if err != nil {
 		return c.errorCode(err)
 	}
+	c.logEvent("policy.confirm", "revision", revision.Number)
 	return c.write(revision, fmt.Sprintf("revision\t%d\nstate\tconfirmed", revision.Number))
 }
 
@@ -407,7 +410,18 @@ func (c *CLI) policyRollback(ctx context.Context, args []string) int {
 	if err != nil {
 		return c.errorCode(err)
 	}
+	c.logEvent("policy.rollback", "revision", target, "reason", *reason)
 	return c.write(map[string]any{"rolledBack": true, "activeRevision": target}, fmt.Sprintf("rolled back\ttrue\nactive revision\t%d", target))
+}
+
+// logEvent writes a structured event to the apply log file without failing the
+// command when logging is unavailable.
+func (c *CLI) logEvent(kind string, fields ...any) {
+	logger, err := logging.OpenMulti(logging.Apply, logging.Config{})
+	if err != nil {
+		return
+	}
+	logging.WriteEvent(logger, kind, fields...)
 }
 
 func (c *CLI) policyExport(ctx context.Context, args []string) int {
