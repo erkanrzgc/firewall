@@ -203,6 +203,10 @@ func (m *Model) View() string {
 		),
 	)
 
+	if m.isEmpty() {
+		right = theme.panelStyle(true).Width(rightWidth).Render(m.renderQuickstart())
+	}
+
 	cols := lipgloss.JoinHorizontal(lipgloss.Top, left, right)
 
 	activePanel := "STATS"
@@ -250,6 +254,43 @@ func (m *Model) renderHelp() string {
 	}
 	body := theme.panelStyle(false).Width(m.width - 4).Render(strings.Join(lines, "\n"))
 	return lipgloss.JoinVertical(lipgloss.Left, header, body)
+}
+
+// isEmpty reports whether the host has no applied policy and no activity, so
+// the dashboard can guide the user instead of showing blank panels.
+func (m *Model) isEmpty() bool {
+	return m.snapshot.Status.ActiveRevision == 0 && len(m.snapshot.Events) == 0
+}
+
+// renderQuickstart shows a step-by-step "how to start" guide when the host has
+// no policy applied yet.
+func (m *Model) renderQuickstart() string {
+	theme := m.theme
+	lines := []string{
+		theme.sectionStyle("HOŞ GELDİN"),
+		"",
+		"Henüz bir firewall policy uygulanmamış.",
+		"Bu panel, aşağıdaki adımlarla dolar:",
+		"",
+		"  1) Policy oluştur:",
+		theme.valueStyle("     firewall-cli policy init --profile server --name sunucum > policy.yaml", levelLow),
+		"",
+		"  2) Dry-run dene (root):",
+		theme.valueStyle("     sudo firewall-cli --enforcer=nftables policy simulate policy.yaml", levelLow),
+		"",
+		"  3) Uygula (root):",
+		theme.valueStyle("     sudo firewall-cli --enforcer=nftables policy apply policy.yaml", levelLow),
+		"",
+		"  4) Dönen TOKEN ile onayla:",
+		theme.valueStyle("     firewall-cli policy confirm TOKEN", levelLow),
+		"",
+		"  5) Brute-force koruması (guard):",
+		theme.valueStyle("     sudo firewall-guard --config=examples/guard.yaml", levelLow),
+		"",
+		"Buradaki tüm bilgiler her 250ms'de canlı güncellenir.",
+		"İstediğin an ? ile yardım, Q ile çıkış yapabilirsin.",
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m *Model) modeSummary() string {
