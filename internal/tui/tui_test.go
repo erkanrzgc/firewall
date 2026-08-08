@@ -6,6 +6,8 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/erkanrzgc/firewall/internal/store"
 )
 
 func TestModelRendersDashboard(t *testing.T) {
@@ -13,7 +15,10 @@ func TestModelRendersDashboard(t *testing.T) {
 	model.width = 100
 	model.height = 30
 	model.snapshot.Time = time.Now()
-	model.snapshot.Bans = []string{"1.2.3.4"}
+	// Populate activity so the LIVE LOG panel renders instead of quickstart.
+	model.snapshot.Status.ActiveRevision = 3
+	model.snapshot.Events = []store.Event{{Time: time.Now(), Kind: "policy.apply", Severity: "notice"}}
+	model.eventViewport.SetContent(model.renderEvents())
 	view := model.View()
 	for _, want := range []string{
 		"FIREWALL DASHBOARD",
@@ -24,6 +29,25 @@ func TestModelRendersDashboard(t *testing.T) {
 	} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view missing %q:\n%s", want, view)
+		}
+	}
+}
+
+func TestEmptyStateShowsQuickstart(t *testing.T) {
+	model := newModel(Options{State: "", Enforcer: "audit"})
+	model.width = 110
+	model.height = 30
+	model.snapshot.Time = time.Now()
+	view := model.View()
+	for _, want := range []string{
+		"HOŞ GELDİN",
+		"policy init",
+		"policy apply",
+		"policy confirm",
+		"firewall-guard",
+	} {
+		if !strings.Contains(view, want) {
+			t.Errorf("quickstart missing %q:\n%s", want, view)
 		}
 	}
 }
