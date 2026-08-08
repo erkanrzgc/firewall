@@ -83,6 +83,22 @@ func TestButtonActivation(t *testing.T) {
 	}
 }
 
+func TestTerminalToggleWithT(t *testing.T) {
+	m := testModel()
+	// T from menu → terminal
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("t")})
+	model := updated.(*Model)
+	if model.state != scrTerminal {
+		t.Fatalf("expected scrTerminal, got %d", model.state)
+	}
+	// T from terminal → menu
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("t")})
+	model = updated.(*Model)
+	if model.state != scrMenu {
+		t.Fatalf("expected scrMenu after second T, got %d", model.state)
+	}
+}
+
 func TestFormViewRenders(t *testing.T) {
 	m := testModel()
 	m.state = scrApply
