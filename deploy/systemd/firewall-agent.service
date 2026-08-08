@@ -7,7 +7,7 @@ Before=network.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/firewall-agent --enforcer=nftables
+ExecStart=/usr/local/bin/firewall-agent --state=/var/lib/firewall/state.db --enforcer=nftables
 Restart=on-failure
 RestartSec=2
 # Fail closed: if the agent cannot open the state database, do not start.
