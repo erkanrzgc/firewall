@@ -219,8 +219,21 @@ func (m *Model) handleKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "tab":
 		return m.tabNavigate()
 	case "left", "right":
+		if m.state != scrMenu {
+			return m, nil
+		}
 		return m.horizNavigate(key.String())
-	case "up", "down":
+	case "up":
+		if m.state != scrMenu {
+			m.output.LineUp(1)
+			return m, nil
+		}
+		return m.vertNavigate(key.String())
+	case "down":
+		if m.state != scrMenu {
+			m.output.LineDown(1)
+			return m, nil
+		}
 		return m.vertNavigate(key.String())
 
 	case "enter":
@@ -279,31 +292,49 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 
 func (m *Model) tabNavigate() (tea.Model, tea.Cmd) {
 	if m.state == scrMenu {
-		// Tab cycles through button rows, then to terminal.
 		flat := flatButtons()
-		idx := m.buttonRow*len(menuButtons[0]) + m.buttonCol
-		idx++
-		if idx-1 < 0 {
-			idx = 0
-		}
+		idx := flatIndex(m.buttonRow, m.buttonCol)
+		idx = (idx + 1) % (len(flat) + 1) // +1 for terminal "button"
 		if idx >= len(flat) {
-			// Move to terminal input.
 			m.state = scrTerminal
 			return m, m.terminal.Focus()
 		}
-		m.buttonRow = idx / len(menuButtons[0])
-		m.buttonCol = idx % len(menuButtons[0])
+		m.buttonRow, m.buttonCol = indexToRowCol(idx)
 		return m, nil
 	}
 	if m.state == scrTerminal {
 		m.state = scrMenu
 		m.terminal.Blur()
+		m.buttonRow = 0
+		m.buttonCol = 0
 		return m, nil
 	}
 	return m, nil
 }
 
+func flatIndex(row, col int) int {
+	idx := 0
+	for r := 0; r < row; r++ {
+		idx += len(menuButtons[r])
+	}
+	return idx + col
+}
+
+func indexToRowCol(idx int) (int, int) {
+	rest := idx
+	for r, row := range menuButtons {
+		if rest < len(row) {
+			return r, rest
+		}
+		rest -= len(row)
+	}
+	return 0, 0
+}
+
 func (m *Model) horizNavigate(dir string) (tea.Model, tea.Cmd) {
+	if m.buttonRow < 0 || m.buttonRow >= len(menuButtons) {
+		m.buttonRow = 0
+	}
 	if dir == "left" {
 		if m.buttonCol > 0 {
 			m.buttonCol--
@@ -320,17 +351,22 @@ func (m *Model) horizNavigate(dir string) (tea.Model, tea.Cmd) {
 func (m *Model) vertNavigate(dir string) (tea.Model, tea.Cmd) {
 	if dir == "up" && m.buttonRow > 0 {
 		m.buttonRow--
-		if m.buttonCol >= len(menuButtons[m.buttonRow]) {
-			m.buttonCol = len(menuButtons[m.buttonRow]) - 1
-		}
+		m.clampCol()
 	}
 	if dir == "down" && m.buttonRow < len(menuButtons)-1 {
 		m.buttonRow++
-		if m.buttonCol >= len(menuButtons[m.buttonRow]) {
-			m.buttonCol = len(menuButtons[m.buttonRow]) - 1
-		}
+		m.clampCol()
 	}
 	return m, nil
+}
+
+func (m *Model) clampCol() {
+	if m.buttonCol >= len(menuButtons[m.buttonRow]) {
+		m.buttonCol = len(menuButtons[m.buttonRow]) - 1
+	}
+	if m.buttonCol < 0 {
+		m.buttonCol = 0
+	}
 }
 
 func (m *Model) numSelect(key string) (tea.Model, tea.Cmd) {
@@ -613,13 +649,11 @@ func (m *Model) View() string {
 
 func (m *Model) renderHeader() string {
 	now := time.Now().Format("15:04:05")
+	left := lipgloss.NewStyle().Bold(true).Render("  FIREWALL CONTROL CENTRE  " + m.enforcerBadge())
+	gap := maxInt(0, m.width+10-lipgloss.Width(left)-10)
 	return m.theme.headerStyle().Width(m.width).Render(
-		lipgloss.JoinHorizontal(lipgloss.Left,
-			"FIREWALL CONTROL CENTRE ",
-			m.enforcerBadge(),
-			strings.Repeat(" ", maxInt(0, m.width-45)),
-			now,
-		))
+		lipgloss.JoinHorizontal(lipgloss.Left, left, strings.Repeat(" ", gap), now),
+	)
 }
 
 func (m *Model) enforcerBadge() string {
@@ -630,7 +664,9 @@ func (m *Model) enforcerBadge() string {
 }
 
 func (m *Model) renderButtonBar() string {
+	guide := lipgloss.NewStyle().Foreground(m.theme.TextMuted).Render("  ↑↓←→ navigate   Tab:terminal   1-7:select   Enter:activate   F:theme   ?:help   Q:quit")
 	var lines []string
+	lines = append(lines, guide, "")
 	for rowIdx, row := range menuButtons {
 		var parts []string
 		for colIdx, b := range row {
@@ -790,9 +826,8 @@ func (m *Model) renderHelpView() string {
 
 func (m *Model) renderFooter() string {
 	flat := flatButtons()
-	total := len(flat)
-	footer := fmt.Sprintf("[Tab] menu  [F] theme  [?] help  [Q] quit    %d/%d buttons above",
-		m.buttonRow*len(menuButtons[0])+m.buttonCol+1, total)
+	footer := fmt.Sprintf("[Tab] menu  [F] theme  [?] help  [Q] quit    %d/%d",
+		flatIndex(m.buttonRow, m.buttonCol)+1, len(flat))
 	return m.theme.footerStyle().Render(footer)
 }
 
@@ -805,14 +840,12 @@ func renderButton(label string, active bool, theme Theme) string {
 			Foreground(lipgloss.Color("0")).
 			Background(theme.Accent).
 			Padding(0, 2).
-			Render(label)
+			Render("▶ " + label + " ◀")
 	}
 	return lipgloss.NewStyle().
 		Foreground(theme.Text).
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(theme.Border).
-		Padding(0, 1).
-		Render(label)
+		Padding(0, 2).
+		Render("  " + label + "  ")
 }
 
 func flatButtons() []button {
