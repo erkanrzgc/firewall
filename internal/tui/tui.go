@@ -242,7 +242,6 @@ func (m *Model) handleKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.activate()
 
 	default:
-		// If we're in terminal mode, let the terminal input handle it.
 		if m.state == scrTerminal || m.termActive {
 			if key.String() == "enter" {
 				return m.runEmbeddedCmd()
@@ -251,7 +250,6 @@ func (m *Model) handleKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.terminal, cmd = m.terminal.Update(key)
 			return m, cmd
 		}
-		// If form is active, let the form input handle it.
 		if m.state == scrApply || m.state == scrBackup || m.state == scrRestore {
 			if key.String() == "enter" {
 				return m.executeForm()
@@ -261,7 +259,7 @@ func (m *Model) handleKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		switch key.String() {
-		case "1", "2", "3", "4", "5", "6", "7", "8":
+		case "1", "2", "3", "4", "5", "6", "7":
 			return m.numSelect(key.String())
 		}
 	}
@@ -291,25 +289,27 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 // ---- Navigation -----------------------------------------------------------
 
 func (m *Model) tabNavigate() (tea.Model, tea.Cmd) {
-	if m.state == scrMenu {
+	switch m.state {
+	case scrMenu:
 		flat := flatButtons()
 		idx := flatIndex(m.buttonRow, m.buttonCol)
-		idx = (idx + 1) % (len(flat) + 1) // +1 for terminal "button"
+		idx = (idx + 1) % (len(flat) + 1)
 		if idx >= len(flat) {
 			m.state = scrTerminal
 			return m, m.terminal.Focus()
 		}
 		m.buttonRow, m.buttonCol = indexToRowCol(idx)
 		return m, nil
-	}
-	if m.state == scrTerminal {
+	case scrTerminal:
 		m.state = scrMenu
 		m.terminal.Blur()
-		m.buttonRow = 0
-		m.buttonCol = 0
 		return m, nil
+	case scrApply, scrBackup, scrRestore:
+		return m.resetMenu(), nil
+	default:
+		// Status, watch, guard, help: Tab goes back to menu.
+		return m.resetMenu(), nil
 	}
-	return m, nil
 }
 
 func flatIndex(row, col int) int {
