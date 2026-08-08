@@ -13,6 +13,63 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+func TestVersionCommand(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), []string{"version"}, &stdout, &stderr)
+	if code != ExitOK {
+		t.Fatalf("version exit %d: %s", code, stderr.String())
+	}
+	if !bytes.Contains(stdout.Bytes(), []byte(Version)) {
+		t.Fatalf("version output missing version: %s", stdout.String())
+	}
+}
+
+func TestUnknownCommand(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), []string{"nope"}, &stdout, &stderr)
+	if code != ExitInvalidInput {
+		t.Fatalf("expected invalid input exit, got %d", code)
+	}
+}
+
+func TestInvalidEnforcerFlag(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), []string{"--enforcer=banana", "version"}, &stdout, &stderr)
+	if code != ExitInvalidInput {
+		t.Fatalf("expected invalid input exit, got %d", code)
+	}
+}
+
+func TestStatusNoActivePolicy(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), []string{
+		"--output=json", "--state=" + filepath.Join(t.TempDir(), "state.db"), "status",
+	}, &stdout, &stderr)
+	if code != ExitOK {
+		t.Fatalf("status exit %d: %s", code, stderr.String())
+	}
+	var status store.Status
+	if err := json.Unmarshal(stdout.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if status.ActiveRevision != 0 {
+		t.Fatalf("expected no active revision: %+v", status)
+	}
+}
+
+func TestEventsTailEmpty(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), []string{
+		"--output=json", "--state=" + filepath.Join(t.TempDir(), "state.db"), "events", "tail",
+	}, &stdout, &stderr)
+	if code != ExitOK {
+		t.Fatalf("events exit %d: %s", code, stderr.String())
+	}
+	if stdout.String() == "" {
+		t.Fatal("expected events output")
+	}
+}
+
 func TestPolicyApplyConfirmWorkflow(t *testing.T) {
 	directory := t.TempDir()
 	statePath := filepath.Join(directory, "state.db")
