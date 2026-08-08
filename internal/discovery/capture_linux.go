@@ -89,12 +89,12 @@ func parseEthernetPacket(data []byte) (Packet, bool) {
 	}
 	offset := 14
 	etherType := binary.BigEndian.Uint16(data[12:14])
-	if etherType == 0x8100 || etherType == 0x88a8 {
-		if len(data) < 18 {
+	for etherType == 0x8100 || etherType == 0x88a8 {
+		if len(data) < offset+4 {
 			return Packet{}, false
 		}
-		etherType = binary.BigEndian.Uint16(data[16:18])
-		offset = 18
+		etherType = binary.BigEndian.Uint16(data[offset+2 : offset+4])
+		offset += 4
 	}
 	switch etherType {
 	case 0x0800:
@@ -135,8 +135,44 @@ func parseIPv6(data []byte) (Packet, bool) {
 		Source:      netip.AddrFrom16(source).String(),
 		Destination: netip.AddrFrom16(destination).String(),
 	}
-	parseTransport(&packet, data[6], data[40:])
+	protocol, transport := parseIPv6Transport(data[6], data[40:])
+	parseTransport(&packet, protocol, transport)
 	return packet, true
+}
+
+// parseIPv6Transport walks IPv6 extension headers (RFC 8200) to locate the
+// transport-layer header. The AH header (51) is the last extension header we
+// can safely skip; ESP (50) carries no length field and is terminal here.
+func parseIPv6Transport(protocol byte, data []byte) (byte, []byte) {
+	for {
+		switch protocol {
+		case 0, 43, 60:
+			if len(data) < 2 {
+				return protocol, nil
+			}
+			length := (int(data[1]) + 1) * 8
+			if length < 8 || len(data) < length {
+				return protocol, nil
+			}
+			protocol, data = data[0], data[length:]
+		case 44:
+			if len(data) < 8 {
+				return protocol, nil
+			}
+			protocol, data = data[0], data[8:]
+		case 51:
+			if len(data) < 2 {
+				return protocol, nil
+			}
+			length := (int(data[1]) + 2) * 4
+			if length < 12 || len(data) < length {
+				return protocol, nil
+			}
+			protocol, data = data[0], data[length:]
+		default:
+			return protocol, data
+		}
+	}
 }
 
 func parseTransport(packet *Packet, protocol byte, data []byte) {

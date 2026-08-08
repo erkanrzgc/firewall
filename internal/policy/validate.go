@@ -105,15 +105,12 @@ func Validate(p *Policy, caps *Capabilities) error {
 			add(rulePath+".id", "duplicate", fmt.Sprintf("duplicates rule %d", prior))
 		}
 		ids[r.ID] = i
-		if r.Precedence == 0 {
+		if r.Precedence == 0 || r.Precedence > 1<<31-1 {
 			add(rulePath+".precedence", "range", "must be between 1 and 2147483647")
 		} else if prior, ok := precedence[r.Precedence]; ok {
 			add(rulePath+".precedence", "duplicate", fmt.Sprintf("duplicates rule %d", prior))
 		}
 		precedence[r.Precedence] = i
-		if r.Precedence > 1<<31-1 {
-			add(rulePath+".precedence", "range", "must be between 1 and 2147483647")
-		}
 		if r.Direction != DirectionInbound && r.Direction != DirectionOutbound {
 			add(rulePath+".direction", "enum", "must be inbound or outbound")
 		}
