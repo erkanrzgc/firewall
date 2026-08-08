@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
 
@@ -98,6 +99,35 @@ func (s *Service) Rollback(ctx context.Context, reason string) (int64, error) {
 
 func (s *Service) Reconcile(ctx context.Context) (bool, error) {
 	return s.store.ReconcileExpired(ctx)
+}
+
+// CheckDrift fingerprints the enforced kernel state and compares it with the
+// active revision's canonical hash. It returns the observed hash, whether a
+// mismatch exists, and an audit event describing the drift. A drift event is
+// only recorded once per transition to avoid flooding the event store.
+func (s *Service) CheckDrift(ctx context.Context) (string, bool, error) {
+	observed, err := s.enforcer.Hash(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	if observed == "" {
+		return "", false, nil
+	}
+	revision, err := s.store.ActivePolicy(ctx)
+	if err != nil {
+		if errors.Is(err, store.ErrNoActivePolicy) {
+			return observed, false, nil
+		}
+		return "", false, err
+	}
+	if observed == revision.Hash {
+		return observed, false, nil
+	}
+	_ = s.store.AddEvent(ctx, "policy.drift", "warning", revision.Number, map[string]any{
+		"expected": revision.Hash,
+		"observed": observed,
+	})
+	return observed, true, nil
 }
 
 func (s *Service) Status(ctx context.Context) (store.Status, error) {

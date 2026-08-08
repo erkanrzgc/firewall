@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"sync"
 	"time"
@@ -56,9 +57,18 @@ func New(statePath, bootstrapToken string) (*Server, error) {
 		return nil, err
 	}
 	return &Server{
-		store: state, service: service.New(state, enforcer.Audit{}),
+		store: state, service: service.New(state, enforcer.New(enforcerEnv())),
 		bootstrapToken: bootstrapToken, sessionToken: session, csrfToken: csrf,
 	}, nil
+}
+
+func enforcerEnv() string {
+	switch os.Getenv("FIREWALL_ENFORCER") {
+	case "nftables":
+		return "nftables"
+	default:
+		return "audit"
+	}
 }
 
 func (s *Server) Close() error { return s.store.Close() }

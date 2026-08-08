@@ -17,6 +17,8 @@ import (
 func main() {
 	state := flag.String("state", defaultAgentState(), "SQLite state path")
 	interval := flag.Duration("reconcile-interval", time.Second, "pending apply reconciliation interval")
+	enforcerName := flag.String("enforcer", enforcerDefault(), "enforcement backend: audit or nftables")
+	driftInterval := flag.Duration("drift-interval", 30*time.Second, "kernel state drift check interval")
 	flag.Parse()
 	s, err := store.Open(*state, store.Options{})
 	if err != nil {
@@ -24,11 +26,13 @@ func main() {
 		os.Exit(1)
 	}
 	defer s.Close()
-	svc := service.New(s, enforcer.Audit{})
+	svc := service.New(s, enforcer.New(*enforcerName))
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	ticker := time.NewTicker(*interval)
 	defer ticker.Stop()
+	driftTicker := time.NewTicker(*driftInterval)
+	defer driftTicker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -40,7 +44,23 @@ func main() {
 			} else if rolledBack {
 				fmt.Fprintln(os.Stderr, "firewall-agent: unconfirmed policy rolled back")
 			}
+		case <-driftTicker.C:
+			observed, drifted, err := svc.CheckDrift(ctx)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "firewall-agent drift:", err)
+			} else if drifted {
+				fmt.Fprintf(os.Stderr, "firewall-agent: kernel state drifted (observed %s)\n", observed)
+			}
 		}
+	}
+}
+
+func enforcerDefault() string {
+	switch os.Getenv("FIREWALL_ENFORCER") {
+	case "nftables":
+		return "nftables"
+	default:
+		return "audit"
 	}
 }
 

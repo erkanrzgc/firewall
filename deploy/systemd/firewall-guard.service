@@ -1,0 +1,24 @@
+[Unit]
+Description=Firewall dynamic guard (fail2ban-style)
+Documentation=https://github.com/erkanrzgc/firewall
+After=network-pre.target
+Wants=network-pre.target
+Before=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/firewall-guard --enforcer=nftables
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+# The guard writes dynamic ban state and must reach journald plus nft.
+ReadWritePaths=/var/lib/firewall
+# Allow reading systemd journal and invoking nft via the enforcer.
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+
+[Install]
+WantedBy=multi-user.target

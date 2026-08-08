@@ -41,14 +41,15 @@ const (
 const Version = "0.1.0-dev"
 
 type CLI struct {
-	stdout io.Writer
-	stderr io.Writer
-	format string
-	state  string
+	stdout   io.Writer
+	stderr   io.Writer
+	format   string
+	state    string
+	enforcer string
 }
 
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	c := &CLI{stdout: stdout, stderr: stderr, format: "table", state: defaultStatePath()}
+	c := &CLI{stdout: stdout, stderr: stderr, format: "table", state: defaultStatePath(), enforcer: "audit"}
 	remaining, err := c.globalFlags(args)
 	if err != nil {
 		return c.fail(ExitInvalidInput, err)
@@ -70,6 +71,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return c.policy(ctx, remaining[1:])
 	case "events":
 		return c.events(ctx, remaining[1:])
+	case "stats":
+		return c.stats(ctx)
 	case "inspect":
 		return c.inspect(ctx, remaining[1:])
 	case "scan":
@@ -102,6 +105,10 @@ func (c *CLI) globalFlags(args []string) ([]string, error) {
 			c.state, args = args[1], args[2:]
 		case strings.HasPrefix(value, "--state="):
 			c.state, args = strings.TrimPrefix(value, "--state="), args[1:]
+		case value == "--enforcer" && len(args) > 1:
+			c.enforcer, args = args[1], args[2:]
+		case strings.HasPrefix(value, "--enforcer="):
+			c.enforcer, args = strings.TrimPrefix(value, "--enforcer="), args[1:]
 		default:
 			return nil, fmt.Errorf("unknown or incomplete global flag %q", value)
 		}
@@ -110,6 +117,11 @@ func (c *CLI) globalFlags(args []string) ([]string, error) {
 	case "table", "json", "yaml":
 	default:
 		return nil, fmt.Errorf("output must be table, json, or yaml")
+	}
+	switch c.enforcer {
+	case "audit", "nftables":
+	default:
+		return nil, fmt.Errorf("enforcer must be audit or nftables")
 	}
 	return args, nil
 }
@@ -156,13 +168,15 @@ func (c *CLI) doctor(ctx context.Context) int {
 }
 
 func (c *CLI) capabilities(ctx context.Context) int {
-	caps := (enforcer.Audit{}).Capabilities(ctx)
+	caps := enforcer.New(c.enforcer).Capabilities(ctx)
 	lines := []string{
 		"FIELD\tVALUE",
 		"platform\t" + caps.Platform,
 		"architecture\t" + caps.Architecture,
 		"enforcement\t" + caps.Enforcement,
-		"modes\taudit",
+	}
+	for _, mode := range caps.Modes {
+		lines = append(lines, "mode\t"+string(mode))
 	}
 	names := make([]string, 0, len(caps.Features))
 	for name := range caps.Features {
@@ -211,7 +225,7 @@ func (c *CLI) policy(ctx context.Context, args []string) int {
 		if err != nil {
 			return c.errorCode(err)
 		}
-		caps := (enforcer.Audit{}).Capabilities(ctx)
+		caps := enforcer.New(c.enforcer).Capabilities(ctx)
 		if err := policy.Validate(p, &caps); err != nil {
 			return c.errorCode(err)
 		}
@@ -231,6 +245,8 @@ func (c *CLI) policy(ctx context.Context, args []string) int {
 		return c.policyConfirm(ctx, args[1])
 	case "rollback":
 		return c.policyRollback(ctx, args[1:])
+	case "drift":
+		return c.policyDrift(ctx)
 	case "export":
 		return c.policyExport(ctx, args[1:])
 	default:
@@ -271,7 +287,7 @@ func (c *CLI) policyPlan(ctx context.Context, file string) int {
 		return c.errorCode(err)
 	}
 	defer s.Close()
-	svc := service.New(s, enforcer.Audit{})
+	svc := service.New(s, enforcer.New(c.enforcer))
 	plan, err := svc.Plan(ctx, p)
 	if err != nil {
 		return c.errorCode(err)
@@ -321,7 +337,7 @@ func (c *CLI) policyApply(ctx context.Context, args []string) int {
 	if *expected >= 0 {
 		expectedPtr = expected
 	}
-	result, err := service.New(s, enforcer.Audit{}).Apply(ctx, service.ApplyRequest{
+	result, err := service.New(s, enforcer.New(c.enforcer)).Apply(ctx, service.ApplyRequest{
 		Policy: p, ExpectedRevision: expectedPtr, IdempotencyKey: *key, ConfirmTimeout: *timeout,
 	})
 	if err != nil {
@@ -343,7 +359,7 @@ func (c *CLI) policyConfirm(ctx context.Context, token string) int {
 		return c.errorCode(err)
 	}
 	defer s.Close()
-	revision, err := service.New(s, enforcer.Audit{}).Confirm(ctx, token)
+	revision, err := service.New(s, enforcer.New(c.enforcer)).Confirm(ctx, token)
 	if err != nil {
 		return c.errorCode(err)
 	}
@@ -362,7 +378,7 @@ func (c *CLI) policyRollback(ctx context.Context, args []string) int {
 		return c.errorCode(err)
 	}
 	defer s.Close()
-	target, err := service.New(s, enforcer.Audit{}).Rollback(ctx, *reason)
+	target, err := service.New(s, enforcer.New(c.enforcer)).Rollback(ctx, *reason)
 	if err != nil {
 		return c.errorCode(err)
 	}
@@ -401,6 +417,23 @@ func (c *CLI) policyExport(ctx context.Context, args []string) int {
 	return c.write(revision.Policy, policyHuman(revision.Policy))
 }
 
+func (c *CLI) policyDrift(ctx context.Context) int {
+	s, err := c.openStore()
+	if err != nil {
+		return c.errorCode(err)
+	}
+	defer s.Close()
+	svc := service.New(s, enforcer.New(c.enforcer))
+	observed, drifted, err := svc.CheckDrift(ctx)
+	if err != nil {
+		return c.errorCode(err)
+	}
+	if observed == "" {
+		return c.fail(ExitUnavailable, fmt.Errorf("selected enforcer has no kernel state to fingerprint"))
+	}
+	return c.write(map[string]any{"observed": observed, "drifted": drifted}, fmt.Sprintf("observed hash\t%s\ndrifted\t%t", observed, drifted))
+}
+
 func (c *CLI) events(ctx context.Context, args []string) int {
 	if len(args) == 0 || args[0] != "tail" {
 		return c.fail(ExitInvalidInput, fmt.Errorf("usage: events tail [--after ID] [--limit N]"))
@@ -426,6 +459,21 @@ func (c *CLI) events(ctx context.Context, args []string) int {
 		lines = append(lines, fmt.Sprintf("%d\t%s\t%s\t%s\t%d", event.ID, event.Time.Format(time.RFC3339), event.Severity, event.Kind, event.Revision))
 	}
 	return c.write(events, strings.Join(lines, "\n"))
+}
+
+func (c *CLI) stats(ctx context.Context) int {
+	stats, err := enforcer.New(c.enforcer).Stats(ctx)
+	if err != nil {
+		return c.errorCode(err)
+	}
+	if len(stats) == 0 {
+		return c.fail(ExitUnavailable, fmt.Errorf("no rule counters available for the %s enforcer", c.enforcer))
+	}
+	lines := []string{"CHAIN\tRULE\tPACKETS\tBYTES"}
+	for _, item := range stats {
+		lines = append(lines, fmt.Sprintf("%s\t%s\t%d\t%d", item.Chain, item.RuleID, item.Packets, item.Bytes))
+	}
+	return c.write(stats, strings.Join(lines, "\n"))
 }
 
 func (c *CLI) inspect(ctx context.Context, args []string) int {
@@ -600,7 +648,7 @@ func (c *CLI) fail(code int, err error) int {
 }
 
 func (c *CLI) usage() {
-	_, _ = fmt.Fprintln(c.stdout, `Usage: firewall-cli [--output table|json|yaml] [--state PATH] COMMAND
+	_, _ = fmt.Fprintln(c.stdout, `Usage: firewall-cli [--output table|json|yaml] [--state PATH] [--enforcer audit|nftables] COMMAND
 
 Commands:
   doctor                         Check runtime prerequisites
@@ -608,8 +656,10 @@ Commands:
   capabilities                   Show probed platform capabilities
   policy init|validate|plan      Create and inspect typed policies
   policy apply|confirm|rollback  Safely change revision state
+  policy drift                  Compare enforced kernel state to active revision
   policy export                  Export the active or selected revision
   events tail                    Read bounded audit events
+  stats                          Show per-rule kernel counters (nftables)
   inspect ports                  List local TCP/UDP sockets
   inspect packets                Capture packet metadata only (Linux)
   scan                           Bounded TCP connect scan of one target
