@@ -241,3 +241,43 @@ func TestParseRuleStatsInvalidJSON(t *testing.T) {
 		t.Fatal("expected error for invalid JSON")
 	}
 }
+
+func TestNewSelectsBackend(t *testing.T) {
+	if _, ok := New("nftables").(NFTables); !ok {
+		t.Fatal("expected NFTables backend")
+	}
+	if _, ok := New("audit").(Audit); !ok {
+		t.Fatal("expected Audit backend")
+	}
+	if _, ok := New("").(Audit); !ok {
+		t.Fatal("expected Audit backend for empty name")
+	}
+}
+
+func TestAuditCapabilities(t *testing.T) {
+	caps := (Audit{}).Capabilities(t.Context())
+	if caps.Enforcement != "audit" {
+		t.Fatalf("unexpected enforcement: %s", caps.Enforcement)
+	}
+	if len(caps.Modes) != 1 || caps.Modes[0] != policy.ModeAudit {
+		t.Fatalf("unexpected modes: %+v", caps.Modes)
+	}
+	if !caps.Features["tcp"] || !caps.Features["udp"] {
+		t.Fatal("expected tcp/udp features")
+	}
+}
+
+func TestNFTablesCapabilities(t *testing.T) {
+	caps := (NFTables{}).Capabilities(t.Context())
+	if caps.Enforcement != "nftables" {
+		t.Fatalf("unexpected enforcement: %s", caps.Enforcement)
+	}
+	// Audit, additive, and authoritative must all be advertised.
+	found := map[policy.Mode]bool{}
+	for _, mode := range caps.Modes {
+		found[mode] = true
+	}
+	if !found[policy.ModeAudit] || !found[policy.ModeAdditive] || !found[policy.ModeAuthoritative] {
+		t.Fatalf("unexpected modes: %+v", caps.Modes)
+	}
+}
