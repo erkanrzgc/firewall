@@ -76,7 +76,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "events":
 		return c.events(ctx, remaining[1:])
 	case "stats":
-		return c.stats(ctx)
+		return c.stats(ctx, remaining[1:])
 	case "guard":
 		return c.guard(ctx, remaining[1:])
 	case "backup":
@@ -347,6 +347,7 @@ func (c *CLI) policyApply(ctx context.Context, args []string) int {
 	expected := flags.Int64("expected-revision", -1, "active revision required for compare-and-swap")
 	key := flags.String("idempotency-key", "", "retry-safe request key")
 	timeout := flags.Duration("confirm-timeout", 120*time.Second, "automatic rollback deadline")
+	autoConfirm := flags.Bool("confirm", false, "confirm immediately after apply (single-command flow)")
 	if err := flags.Parse(args); err != nil {
 		return ExitInvalidInput
 	}
@@ -362,17 +363,26 @@ func (c *CLI) policyApply(ctx context.Context, args []string) int {
 		return c.errorCode(err)
 	}
 	defer s.Close()
+	svc := service.New(s, enforcer.New(c.enforcer))
 	var expectedPtr *int64
 	if *expected >= 0 {
 		expectedPtr = expected
 	}
-	result, err := service.New(s, enforcer.New(c.enforcer)).Apply(ctx, service.ApplyRequest{
+	result, err := svc.Apply(ctx, service.ApplyRequest{
 		Policy: p, ExpectedRevision: expectedPtr, IdempotencyKey: *key, ConfirmTimeout: *timeout,
 	})
 	if err != nil {
 		return c.errorCode(err)
 	}
 	c.logEvent("policy.apply", "revision", result.Revision.Number, "hash", result.Revision.Hash, "idempotencyKey", result.IdempotencyKey)
+	// Single-command flow: apply and confirm at once.
+	if *autoConfirm {
+		if _, err := svc.Confirm(ctx, result.Revision.ConfirmationToken); err != nil {
+			return c.errorCode(err)
+		}
+		c.logEvent("policy.confirm", "revision", result.Revision.Number)
+		return c.write(map[string]any{"applied": true, "confirmed": true, "revision": result.Revision.Number}, fmt.Sprintf("applied\ttrue\nconfirmed\ttrue\nrevision\t%d", result.Revision.Number))
+	}
 	deadline := ""
 	if result.Revision.ConfirmationBy != nil {
 		deadline = result.Revision.ConfirmationBy.Format(time.RFC3339)
@@ -478,12 +488,13 @@ func (c *CLI) policyDrift(ctx context.Context) int {
 
 func (c *CLI) events(ctx context.Context, args []string) int {
 	if len(args) == 0 || args[0] != "tail" {
-		return c.fail(ExitInvalidInput, fmt.Errorf("usage: events tail [--after ID] [--limit N]"))
+		return c.fail(ExitInvalidInput, fmt.Errorf("usage: events tail [--after ID] [--limit N] [--follow]"))
 	}
 	flags := flag.NewFlagSet("events tail", flag.ContinueOnError)
 	flags.SetOutput(c.stderr)
 	after := flags.Int64("after", 0, "return events after ID")
 	limit := flags.Int("limit", 100, "maximum events (max 1000)")
+	follow := flags.Bool("follow", false, "stream new events as they arrive")
 	if err := flags.Parse(args[1:]); err != nil {
 		return ExitInvalidInput
 	}
@@ -492,6 +503,11 @@ func (c *CLI) events(ctx context.Context, args []string) int {
 		return c.errorCode(err)
 	}
 	defer s.Close()
+
+	if *follow {
+		return c.eventsFollow(ctx, s, *after)
+	}
+
 	events, err := s.Events(ctx, *after, *limit)
 	if err != nil {
 		return c.errorCode(err)
@@ -503,8 +519,49 @@ func (c *CLI) events(ctx context.Context, args []string) int {
 	return c.write(events, strings.Join(lines, "\n"))
 }
 
-func (c *CLI) stats(ctx context.Context) int {
-	stats, err := enforcer.New(c.enforcer).Stats(ctx)
+// eventsFollow streams new events continuously until interrupted (Ctrl+C).
+func (c *CLI) eventsFollow(ctx context.Context, s *store.Store, after int64) int {
+	if _, err := fmt.Fprintf(c.stdout, "following events… (Ctrl+C to stop)\n"); err != nil {
+		return ExitInternal
+	}
+	cursor := after
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		events, err := s.Events(ctx, cursor, 1000)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return ExitInterrupted
+			}
+			return c.errorCode(err)
+		}
+		for _, event := range events {
+			if _, err := fmt.Fprintf(c.stdout, "%s  %-7s  %-16s  %d\n",
+				event.Time.Format("15:04:05"), event.Severity, event.Kind, event.Revision); err != nil {
+				return ExitInternal
+			}
+			cursor = event.ID
+		}
+		select {
+		case <-ctx.Done():
+			return ExitInterrupted
+		case <-ticker.C:
+		}
+	}
+}
+
+func (c *CLI) stats(ctx context.Context, args []string) int {
+	flags := flag.NewFlagSet("stats", flag.ContinueOnError)
+	flags.SetOutput(c.stderr)
+	watch := flags.Bool("watch", false, "live-refresh rule counters every second")
+	if err := flags.Parse(args); err != nil {
+		return ExitInvalidInput
+	}
+	enforcerInst := enforcer.New(c.enforcer)
+	if *watch {
+		return c.statsWatch(ctx, enforcerInst)
+	}
+	stats, err := enforcerInst.Stats(ctx)
 	if err != nil {
 		return c.errorCode(err)
 	}
@@ -518,11 +575,48 @@ func (c *CLI) stats(ctx context.Context) int {
 	return c.write(stats, strings.Join(lines, "\n"))
 }
 
+// statsWatch polls rule counters every second until interrupted.
+func (c *CLI) statsWatch(ctx context.Context, stats enforcer.Enforcer) int {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ExitInterrupted
+		case <-ticker.C:
+			value, err := stats.Stats(ctx)
+			if err != nil {
+				return c.errorCode(err)
+			}
+			clearScreen := "\x1b[2J\x1b[H"
+			if _, werr := fmt.Fprintf(c.stdout, "%s%20s %12s %14s\n", clearScreen, "RULE", "PACKETS", "BYTES"); werr != nil {
+				return ExitInternal
+			}
+			for _, item := range value {
+				if _, werr := fmt.Fprintf(c.stdout, "%20s %12d %14d\n", truncateCLI(item.RuleID, 20), item.Packets, item.Bytes); werr != nil {
+					return ExitInternal
+				}
+			}
+		}
+	}
+}
+
+func truncateCLI(value string, max int) string {
+	if len(value) <= max {
+		return value
+	}
+	return value[:max-1] + "…"
+}
+
 func (c *CLI) guard(ctx context.Context, args []string) int {
 	if len(args) == 0 {
-		return c.fail(ExitInvalidInput, fmt.Errorf("usage: guard status|unban IP"))
+		return c.fail(ExitInvalidInput, fmt.Errorf("usage: guard start|stop|status|unban IP"))
 	}
 	switch args[0] {
+	case "start":
+		return c.guardStart(ctx, args[1:])
+	case "stop":
+		return c.guardStop(ctx)
 	case "status":
 		return c.guardStatus(ctx)
 	case "unban":
@@ -533,6 +627,55 @@ func (c *CLI) guard(ctx context.Context, args []string) int {
 	default:
 		return c.fail(ExitInvalidInput, fmt.Errorf("unknown guard subcommand %q", args[0]))
 	}
+}
+
+// guardStart launches the firewall-guard daemon as a child process so the
+// dynamic blocker can be managed entirely from the CLI.
+func (c *CLI) guardStart(ctx context.Context, args []string) int {
+	flags := flag.NewFlagSet("guard start", flag.ContinueOnError)
+	flags.SetOutput(c.stderr)
+	binary := flags.String("binary", "firewall-guard", "guard daemon binary")
+	config := flags.String("config", "", "guard YAML config")
+	detached := flags.Bool("detach", true, "run in background and return immediately")
+	if err := flags.Parse(args); err != nil {
+		return ExitInvalidInput
+	}
+	path, err := exec.LookPath(*binary)
+	if err != nil {
+		return c.fail(ExitUnavailable, fmt.Errorf("find %s: %w", *binary, err))
+	}
+	if *detached {
+		command := exec.Command(path, "--config", *config)
+		if err := command.Start(); err != nil {
+			return c.errorCode(err)
+		}
+		return c.write(map[string]any{"started": true, "pid": command.Process.Pid}, fmt.Sprintf("started\ttrue\npid\t%d", command.Process.Pid))
+	}
+	command := exec.CommandContext(ctx, path, "--config", *config)
+	command.Stdout = c.stdout
+	command.Stderr = c.stderr
+	command.Stdin = os.Stdin
+	if err := command.Run(); err != nil {
+		return c.errorCode(err)
+	}
+	return ExitOK
+}
+
+// guardStop terminates any running firewall-guard process.
+func (c *CLI) guardStop(ctx context.Context) int {
+	path, err := exec.LookPath("firewall-guard")
+	if err != nil {
+		return c.fail(ExitUnavailable, fmt.Errorf("find firewall-guard: %w", err))
+	}
+	// pkill only targets our daemon by exact binary name.
+	command := exec.CommandContext(ctx, "pkill", "-TERM", "-x", filepath.Base(path))
+	if output, err := command.CombinedOutput(); err != nil {
+		if len(output) == 0 {
+			return c.write(map[string]any{"stopped": true}, "stopped\ttrue")
+		}
+		return c.fail(ExitInternal, fmt.Errorf("stop guard: %w: %s", err, strings.TrimSpace(string(output))))
+	}
+	return c.write(map[string]any{"stopped": true}, "stopped\ttrue")
 }
 
 func (c *CLI) guardStatus(ctx context.Context) int {
@@ -810,12 +953,13 @@ Commands:
   capabilities                   Show probed platform capabilities
   policy init|validate|plan      Create and inspect typed policies
   policy simulate                Validate nftables syntax without applying
-  policy apply|confirm|rollback  Safely change revision state
+  policy apply [--confirm]       Apply (and optionally confirm) a revision
+  policy confirm|rollback        Confirm or roll back the pending revision
   policy drift                  Compare enforced kernel state to active revision
   policy export                  Export the active or selected revision
-  events tail                    Read bounded audit events
+  events tail                    Read or follow audit events
   stats                          Show per-rule kernel counters (nftables)
-  guard status|unban             Inspect and manage dynamic bans
+  guard start|stop|status|unban  Manage the dynamic guard
   backup|restore                 Snapshot and restore the state database
   inspect ports                  List local TCP/UDP sockets
   inspect packets                Capture packet metadata only (Linux)

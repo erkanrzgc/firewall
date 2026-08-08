@@ -177,3 +177,52 @@ func TestRejectsUnsupportedEnforcementMode(t *testing.T) {
 		t.Fatalf("validation exit %d, want %d; stdout=%s stderr=%s", code, ExitValidation, stdout.String(), stderr.String())
 	}
 }
+
+func TestPolicyApplyAutoConfirm(t *testing.T) {
+	directory := t.TempDir()
+	statePath := filepath.Join(directory, "state.db")
+	policyPath := filepath.Join(directory, "policy.yaml")
+	p, err := policy.NewProfile(policy.ProfileServer, "cli-auto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := yaml.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(policyPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), []string{
+		"--output=json", "--state=" + statePath, "policy", "apply",
+		"--expected-revision=0", "--idempotency-key=cli-auto-1", "--confirm", policyPath,
+	}, &stdout, &stderr)
+	if code != ExitOK {
+		t.Fatalf("apply --confirm exit %d: %s", code, stderr.String())
+	}
+	var result map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result["confirmed"] != true {
+		t.Fatalf("expected confirmed=true, got %+v", result)
+	}
+	// The revision must now be active and confirmed.
+	stdout.Reset()
+	stderr.Reset()
+	code = Run(context.Background(), []string{
+		"--output=json", "--state=" + statePath, "status",
+	}, &stdout, &stderr)
+	if code != ExitOK {
+		t.Fatalf("status exit %d: %s", code, stderr.String())
+	}
+	var status store.Status
+	if err := json.Unmarshal(stdout.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if status.ActiveRevision != 1 || status.LastKnownGoodRevision != 1 {
+		t.Fatalf("expected confirmed revision, got %+v", status)
+	}
+}
