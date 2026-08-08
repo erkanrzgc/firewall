@@ -45,6 +45,33 @@ func TestModelKeyHandling(t *testing.T) {
 	}
 }
 
+func TestQuitReturnsQuitCmd(t *testing.T) {
+	model := newModel(Options{State: "", Enforcer: "audit"})
+	updated, cmd := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
+	model = updated.(*Model)
+	if cmd == nil {
+		t.Fatal("expected tea.Quit command for q")
+	}
+	if model.ctx.Err() == nil {
+		t.Fatal("expected context to be cancelled on quit")
+	}
+}
+
+func TestHelpToggle(t *testing.T) {
+	model := newModel(Options{State: "", Enforcer: "audit"})
+	model.width = 80
+	model.height = 24
+	updated, _ := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
+	model = updated.(*Model)
+	if !model.showHelp {
+		t.Fatal("? should toggle help on")
+	}
+	view := model.View()
+	if !strings.Contains(view, "KEYBOARD") || !strings.Contains(view, "MOUSE") {
+		t.Fatalf("help view missing sections:\n%s", view)
+	}
+}
+
 func TestThemeCycle(t *testing.T) {
 	order := ThemeOrder()
 	for i, name := range order {

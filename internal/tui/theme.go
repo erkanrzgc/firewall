@@ -168,12 +168,15 @@ func (t Theme) panelStyle(active bool) lipgloss.Style {
 	if active {
 		borderColor = t.Accent
 	}
-	return lipgloss.NewStyle().
+	style := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(borderColor).
 		Foreground(t.Text).
-		Padding(0, 1).
-		Width(40)
+		Padding(0, 1)
+	if active {
+		style = style.Bold(true).BorderForeground(t.Accent)
+	}
+	return style
 }
 
 // sectionStyle renders a bold, accent-colored section heading like the STATS /
@@ -230,19 +233,6 @@ func (t Theme) statusBarStyle(level level) lipgloss.Style {
 }
 
 // buttonStyle renders an interactive control pill.
-func (t Theme) buttonStyle(label string, danger bool) string {
-	fg := t.Text
-	if danger {
-		fg = t.Danger
-	}
-	return lipgloss.NewStyle().
-		Foreground(fg).
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(fg).
-		Padding(0, 1).
-		Render(label)
-}
-
 func (t Theme) accentTitle(title string) string {
 	return lipgloss.NewStyle().
 		Bold(true).
