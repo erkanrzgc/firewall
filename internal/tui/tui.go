@@ -643,8 +643,26 @@ func (m *Model) View() string {
 	default:
 		body = m.output.View()
 	}
+	terminal := m.renderTerminal()
 	footer := m.renderFooter()
-	return lipgloss.JoinVertical(lipgloss.Left, header, buttons, body, footer)
+	return lipgloss.JoinVertical(lipgloss.Left, header, buttons, body, terminal, footer)
+}
+
+func (m *Model) renderTerminal() string {
+	if m.state == scrTerminal {
+		return lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder(), true).
+			BorderForeground(m.theme.Accent).
+			Foreground(m.theme.Text).
+			Padding(0, 1).
+			Width(m.width - 4).
+			Render(m.terminal.View())
+	}
+	return lipgloss.NewStyle().
+		Foreground(m.theme.TextMuted).
+		Padding(0, 1).
+		Width(m.width - 4).
+		Render("$> " + m.terminal.Placeholder + "  (Tab to focus, Enter to run)")
 }
 
 func (m *Model) renderHeader() string {
