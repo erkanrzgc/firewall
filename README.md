@@ -287,28 +287,33 @@ firewall-cli scan --target 192.0.2.10 --ports 22,80,443,8000-8010
 keyboard support, modeled on the DDoS toolkit's Textual interface:
 
 ```
-┌─ FIREWALL DASHBOARD ─────────────────────────────────────────────┐
-│ STATUS            │ LIVE EVENTS                                    │
-│ revision: 3       │ 14:32:01  policy.apply  notice                  │
-│ drift: ✓ ok       │ 14:32:05  policy.drift  warning                 │
-│ guard: 3 bans     │ 14:32:10  policy.confirm notice                 │
-│ STATS             │                                                │
-│ allow-https 1.2K  │                                                │
-│ GUARD BANS        │                                                │
-│ 1.2.3.4  ssh      │                                                │
-└───────────────────┴────────────────────────────────────────────────┘
+ FIREWALL DASHBOARD                                                        15:14:01
+   nftables enforcer   ·   revision 3   ·   enforced
+╭──────────────────────────────────╮╭───────────────────────────────────────╮
+│   STATUS                         ││   LIVE LOG                             │
+│ Revision:  3                     ││ 15:14:01  policy.apply    notice       │
+│ Last known:  3                   ││ 15:14:01  policy.drift    warning      │
+│ Drift:  OK                       ││                                        │
+│ Guard bans:  3                   ││                                        │
+│   STATS                          ││                                        │
+│   allow-https     1234 pkts      ││                                        │
+│   BANS                           ││                                        │
+│   1.2.3.4                        ││                                        │
+╰──────────────────────────────────╯╰───────────────────────────────────────╯
+ [Tab] switch   [F] theme   [Q] quit                                    2 events
 ```
 
-| Key | Action |
+| Key / input | Action |
 |---|---|
-| `Tab` / `Shift+Tab` | Switch panel |
-| `↑` / `↓` / mouse wheel | Scroll |
+| `Tab` | Toggle between stats and live log panels |
+| `↑` / `↓` / mouse wheel | Scroll the live log |
+| Mouse left click | Select panel (left half = stats, right half = log) |
 | `F` | Cycle theme (dark → light → neon → matrix) |
 | `Q` / `Ctrl+C` | Quit |
 
 The dashboard polls the state store, nftables counters, and guard bans every
-500 ms. Panels degrade gracefully when nftables or root privileges are
-unavailable.
+250 ms, and keeps the live log scrolled to the newest event. Panels degrade
+gracefully when nftables or root privileges are unavailable.
 
 ## Logging
 
