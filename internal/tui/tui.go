@@ -34,11 +34,12 @@ type Model struct {
 	cancel    context.CancelFunc
 	collector *collector
 
-	theme   Theme
-	active  panelID
-	width   int
-	height  int
+	theme    Theme
+	active   panelID
+	width    int
+	height   int
 	snapshot Snapshot
+	showHelp bool
 
 	eventViewport viewport.Model
 }
@@ -93,36 +94,44 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refresh()
 		return m, tea.Tick(250*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} })
 	case tea.KeyMsg:
-		return m.handleKey(event), nil
+		return m.handleKey(event)
 	case tea.MouseMsg:
-		return m.handleMouse(event), nil
+		return m, m.handleMouse(event)
 	default:
 		return m, nil
 	}
 }
 
-func (m *Model) handleKey(key tea.KeyMsg) tea.Model {
+func (m *Model) handleKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key.String() {
-	case "q", "ctrl+c":
+	case "q", "ctrl+c", "esc":
 		m.cancel()
-		return m
-	case "tab", "shift+tab":
+		return m, tea.Quit
+	case "tab", "shift+tab", "right", "left":
 		if m.active == panelStatus {
 			m.active = panelEvents
 		} else {
 			m.active = panelStatus
 		}
+		return m, nil
 	case "f":
 		m.theme = GetTheme(NextTheme(m.theme.Name))
+		return m, nil
 	case "up":
 		m.eventViewport.LineUp(1)
+		return m, nil
 	case "down":
 		m.eventViewport.LineDown(1)
+		return m, nil
+	case "h", "?":
+		m.showHelp = !m.showHelp
+		return m, nil
+	default:
+		return m, nil
 	}
-	return m
 }
 
-func (m *Model) handleMouse(msg tea.MouseMsg) tea.Model {
+func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 	switch msg.Button {
 	case tea.MouseButtonWheelUp:
 		m.eventViewport.LineUp(3)
@@ -136,7 +145,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Model {
 			m.active = panelEvents
 		}
 	}
-	return m
+	return nil
 }
 
 func (m *Model) refresh() {
@@ -153,6 +162,9 @@ func (m *Model) View() string {
 	if m.width == 0 || m.height == 0 {
 		return "Loading…"
 	}
+	if m.showHelp {
+		return m.renderHelp()
+	}
 	theme := m.theme
 	now := m.snapshot.Time.Format("15:04:05")
 
@@ -165,7 +177,7 @@ func (m *Model) View() string {
 		))
 
 	statusStrip := theme.statusBarStyle(m.statusLevel()).
-		Render(fmt.Sprintf(" %s enforcer   ·   revision %d   ·   %s", m.snapshot.Capability, m.snapshot.Status.ActiveRevision, m.modeSummary()))
+		Render(fmt.Sprintf(" %s   ·   %s   ·   revision %d", strings.ToUpper(m.snapshot.Capability), m.modeSummary(), m.snapshot.Status.ActiveRevision))
 
 	leftWidth := 46
 	rightWidth := m.width - leftWidth - 3
@@ -175,7 +187,7 @@ func (m *Model) View() string {
 			theme.sectionStyle("STATUS"),
 			theme.statRow("Revision:", fmt.Sprintf("%d", m.snapshot.Status.ActiveRevision), levelLow)+"\n",
 			theme.statRow("Last known:", fmt.Sprintf("%d", m.snapshot.Status.LastKnownGoodRevision), levelLow)+"\n",
-			theme.statRow("Drift:", m.driftSummary(), m.driftLevel())+"\n",
+			theme.statRow("Confirmation:", m.confirmationSummary(), m.confirmationLevel())+"\n",
 			theme.statRow("Guard bans:", fmt.Sprintf("%d", len(m.snapshot.Bans)), m.banLevel())+"\n\n",
 			theme.sectionStyle("STATS"),
 			m.renderStats()+"\n\n",
@@ -193,26 +205,60 @@ func (m *Model) View() string {
 
 	cols := lipgloss.JoinHorizontal(lipgloss.Top, left, right)
 
+	activePanel := "STATS"
+	if m.active == panelEvents {
+		activePanel = "LOG"
+	}
 	controls := theme.footerStyle().Render(
 		lipgloss.JoinHorizontal(lipgloss.Left,
-			theme.buttonStyle("Tab", false), " switch   ",
-			theme.buttonStyle("F", false), " theme   ",
-			theme.buttonStyle("Q", true), " quit",
-			strings.Repeat(" ", maxInt(0, m.width-46)),
-			theme.valueStyle(fmt.Sprintf("%d events", len(m.snapshot.Events)), m.eventLevel()),
+			"[Tab] switch  ",
+			"[F] theme  ",
+			"[?] help  ",
+			"[Q] quit",
+			strings.Repeat(" ", maxInt(0, m.width-60)),
+			fmt.Sprintf("panel: %s  ·  %d events", activePanel, len(m.snapshot.Events)),
 		),
 	)
 
 	return lipgloss.JoinVertical(lipgloss.Left, header, statusStrip, cols, controls)
 }
 
+// renderHelp shows a full-screen keybinding reference.
+func (m *Model) renderHelp() string {
+	theme := m.theme
+	header := theme.headerStyle().Width(m.width).
+		Render(lipgloss.JoinHorizontal(lipgloss.Left, "HELP", strings.Repeat(" ", maxInt(0, m.width-16)), m.snapshot.Time.Format("15:04:05")))
+
+	lines := []string{
+		"",
+		"  KEYBOARD",
+		"  ────────",
+		"  Tab / → / ←      switch between STATS and LOG panels",
+		"  ↑ / ↓            scroll the live log",
+		"  F                cycle theme (dark, light, neon, matrix)",
+		"  ? or H           show / hide this help",
+		"  Q / Ctrl+C / Esc quit",
+		"",
+		"  MOUSE",
+		"  ─────",
+		"  click left half  select the STATS panel",
+		"  click right half select the LOG panel",
+		"  scroll wheel     scroll the live log",
+		"",
+		"  Press Q to quit, or ? to go back.",
+		"",
+	}
+	body := theme.panelStyle(false).Width(m.width - 4).Render(strings.Join(lines, "\n"))
+	return lipgloss.JoinVertical(lipgloss.Left, header, body)
+}
+
 func (m *Model) modeSummary() string {
 	s := m.snapshot.Status
 	switch {
-	case s.PendingConfirmation:
-		return "confirmation pending"
 	case s.ActiveRevision == 0:
-		return "no active policy"
+		return "no policy applied"
+	case s.PendingConfirmation:
+		return "confirm pending"
 	default:
 		return "enforced"
 	}
@@ -229,16 +275,14 @@ func (m *Model) statusLevel() level {
 	return levelLow
 }
 
-func (m *Model) driftSummary() string {
-	// Best-effort drift status: if the enforcer advertises kernel enforcement
-	// we cannot cheaply probe here, so reflect pending state instead.
+func (m *Model) confirmationSummary() string {
 	if m.snapshot.Status.PendingConfirmation {
 		return "PENDING"
 	}
-	return "OK"
+	return "none"
 }
 
-func (m *Model) driftLevel() level {
+func (m *Model) confirmationLevel() level {
 	if m.snapshot.Status.PendingConfirmation {
 		return levelMid
 	}
