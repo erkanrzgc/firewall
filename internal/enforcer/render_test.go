@@ -132,8 +132,8 @@ func TestRenderRateLimitAndLog(t *testing.T) {
 		{
 			ID: "audit-ssh", Precedence: 10, Direction: policy.DirectionInbound,
 			Action: policy.ActionAudit, Family: policy.FamilyIPv4, Protocol: policy.ProtocolTCP,
-			Ports: []policy.PortRange{{From: 22}},
-			Log:   policy.LogOptions{Enabled: true, Prefix: "ssh-in", SamplePerMinute: sample},
+			Ports:     []policy.PortRange{{From: 22}},
+			Log:       policy.LogOptions{Enabled: true, Prefix: "ssh-in", SamplePerMinute: sample},
 			RateLimit: &policy.RateLimit{Rate: 5, Burst: 10, Unit: "minute"},
 		},
 	}
