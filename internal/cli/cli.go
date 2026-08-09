@@ -741,9 +741,7 @@ func (c *CLI) guardStatus(ctx context.Context) int {
 		addresses = []string{}
 	}
 	lines := []string{"BANNED"}
-	for _, address := range addresses {
-		lines = append(lines, address)
-	}
+	lines = append(lines, addresses...)
 	return c.write(addresses, strings.Join(lines, "\n"))
 }
 
