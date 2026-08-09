@@ -9,13 +9,29 @@ built in Go. Define firewall policy as typed YAML, validate and plan it,
 apply it atomically to the kernel, and let an agent detect drift — all with
 a full audit trail.
 
-[![CI](https://github.com/erkanrzgc/firewall/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/erkanrzgc/firewall/actions/workflows/ci.yml)
-[![CodeQL](https://github.com/erkanrzgc/firewall/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/erkanrzgc/firewall/actions/workflows/codeql.yml)
-[![Security](https://github.com/erkanrzgc/firewall/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/erkanrzgc/firewall/actions/workflows/security.yml)
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/erkanrzgc/firewall/badge)](https://scorecard.dev/viewer/?uri=github.com/erkanrzgc/firewall)
-[![Go Report Card](https://goreportcard.com/badge/github.com/erkanrzgc/firewall)](https://goreportcard.com/report/github.com/erkanrzgc/firewall)
-[![MIT License](https://img.shields.io/github/license/erkanrzgc/firewall)](LICENSE)
-[![Go Version](https://img.shields.io/github/go-mod/go-version/erkanrzgc/firewall)](go.mod)
+<p>
+  <a href="https://github.com/erkanrzgc/firewall/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/erkanrzgc/firewall/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI"></a>
+  <a href="https://github.com/erkanrzgc/firewall/actions/workflows/security.yml"><img alt="Security" src="https://img.shields.io/github/actions/workflow/status/erkanrzgc/firewall/security.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=Security"></a>
+  <a href="https://github.com/erkanrzgc/firewall/actions/workflows/codeql.yml"><img alt="CodeQL" src="https://img.shields.io/github/actions/workflow/status/erkanrzgc/firewall/codeql.yml?branch=main&style=for-the-badge&logo=github&logoColor=white&label=CodeQL"></a>
+  <a href="https://github.com/erkanrzgc/firewall/actions/workflows/supply-chain.yml"><img alt="Supply chain" src="https://img.shields.io/github/actions/workflow/status/erkanrzgc/firewall/supply-chain.yml?branch=main&style=for-the-badge&logo=dependabot&logoColor=white&label=Supply%20Chain"></a>
+</p>
+
+<p>
+  <a href="go.mod"><img alt="Go version" src="https://img.shields.io/github/go-mod/go-version/erkanrzgc/firewall?style=flat-square&logo=go&logoColor=white&color=00ADD8"></a>
+  <a href="#installation"><img alt="Linux" src="https://img.shields.io/badge/platform-Linux-FCC624?style=flat-square&logo=linux&logoColor=black"></a>
+  <a href="#architecture"><img alt="nftables" src="https://img.shields.io/badge/engine-nftables-7C3AED?style=flat-square&logo=linux&logoColor=white"></a>
+  <a href="#architecture"><img alt="SQLite" src="https://img.shields.io/badge/state-SQLite-003B57?style=flat-square&logo=sqlite&logoColor=white"></a>
+  <a href="#features"><img alt="Real PTY terminal" src="https://img.shields.io/badge/terminal-real%20PTY-16A34A?style=flat-square&logo=gnometerminal&logoColor=white"></a>
+</p>
+
+<p>
+  <a href="https://goreportcard.com/report/github.com/erkanrzgc/firewall"><img alt="Go Report Card" src="https://goreportcard.com/badge/github.com/erkanrzgc/firewall"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/erkanrzgc/firewall"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/erkanrzgc/firewall/badge"></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/erkanrzgc/firewall?color=22C55E"></a>
+  <a href="https://github.com/erkanrzgc/firewall/commits/main"><img alt="Last commit" src="https://img.shields.io/github/last-commit/erkanrzgc/firewall?color=F59E0B"></a>
+  <a href="https://github.com/erkanrzgc/firewall/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/erkanrzgc/firewall?style=social"></a>
+  <a href="https://github.com/erkanrzgc/firewall/issues"><img alt="Open issues" src="https://img.shields.io/github/issues/erkanrzgc/firewall?color=EF4444"></a>
+</p>
 
 [Features](#features) ·
 [Installation](#installation) ·
