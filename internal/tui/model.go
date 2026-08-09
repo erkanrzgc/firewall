@@ -71,6 +71,7 @@ type Options struct {
 
 	euid       func() int
 	newSession func(termemu.Config) session
+	supported  func() bool
 }
 
 type Model struct {
@@ -106,6 +107,7 @@ type Model struct {
 	terminalScroll    int
 	terminalError     string
 	terminalStarted   bool
+	terminalSupported bool
 	root              bool
 	rootConfirm       bool
 }
@@ -136,6 +138,9 @@ func NewModel(ctx context.Context, options Options) (*Model, error) {
 	if options.newSession == nil {
 		options.newSession = func(config termemu.Config) session { return termemu.NewSession(config) }
 	}
+	if options.supported == nil {
+		options.supported = func() bool { return termemu.Supported }
+	}
 	dir := options.Dir
 	if dir == "" {
 		dir, _ = os.Getwd()
@@ -150,10 +155,11 @@ func NewModel(ctx context.Context, options Options) (*Model, error) {
 		store: state, service: svc, collector: newCollector(svc, state), runner: options.Runner,
 		term: terminalSession, theme: palette(ThemeDark), view: viewStatus,
 		form: input, formEnforcer: options.Enforcer,
-		terminalVisible: true,
-		root:            options.euid() == 0,
+		terminalVisible:   true,
+		terminalSupported: options.supported(),
+		root:              options.euid() == 0,
 	}
-	if !termemu.Supported {
+	if !m.terminalSupported {
 		m.terminalError = "embedded PTY terminal is unsupported on this platform"
 	} else if m.root {
 		m.rootConfirm = true
@@ -207,7 +213,7 @@ func (m *Model) Close() error {
 
 func (m *Model) Init() tea.Cmd {
 	commands := []tea.Cmd{nextTick(), m.collectCmd()}
-	if termemu.Supported && !m.rootConfirm {
+	if m.terminalSupported && !m.rootConfirm {
 		commands = append(commands, m.startTerminalCmd())
 	}
 	return tea.Batch(commands...)

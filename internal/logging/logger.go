@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -99,6 +100,7 @@ func fileWriter(component Component, config Config) (*rotatingWriter, error) {
 // rotatingWriter writes to path, rotating by renaming to .1, .2, ... once the
 // active file exceeds maxBytes.
 type rotatingWriter struct {
+	mu       sync.Mutex
 	path     string
 	maxBytes int64
 	backups  int
@@ -106,18 +108,30 @@ type rotatingWriter struct {
 	file     *os.File
 }
 
-func (w *rotatingWriter) Write(p []byte) (int, error) {
+func (w *rotatingWriter) Write(p []byte) (n int, err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.file == nil {
 		if err := w.open(); err != nil {
 			return 0, err
 		}
 	}
+	defer func() {
+		if w.file == nil {
+			return
+		}
+		closeErr := w.file.Close()
+		w.file = nil
+		if err == nil {
+			err = closeErr
+		}
+	}()
 	if w.size+int64(len(p)) > w.maxBytes {
 		if err := w.rotate(); err != nil {
 			return 0, err
 		}
 	}
-	n, err := w.file.Write(p)
+	n, err = w.file.Write(p)
 	w.size += int64(n)
 	return n, err
 }

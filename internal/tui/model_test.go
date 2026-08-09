@@ -58,6 +58,7 @@ func testModel(t *testing.T, euid int) (*Model, *fakeSession) {
 		State: t.TempDir() + "/state.db", Enforcer: "audit",
 		euid:       func() int { return euid },
 		newSession: func(termemu.Config) session { return fake },
+		supported:  func() bool { return true },
 	})
 	if err != nil {
 		t.Fatal(err)
