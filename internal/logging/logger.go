@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	DefaultDir    = "/var/log/firewall"
-	maxFileBytes  = 10 << 20  // 10 MiB per file
+	DefaultDir     = "/var/log/firewall"
+	maxFileBytes   = 10 << 20 // 10 MiB per file
 	maxBackupFiles = 5
 )
 
@@ -23,18 +23,18 @@ const (
 type Component string
 
 const (
-	Agent  Component = "agent"
-	Guard  Component = "guard"
-	Apply  Component = "apply"
-	Audit  Component = "audit"
-	CLI    Component = "cli"
+	Agent Component = "agent"
+	Guard Component = "guard"
+	Apply Component = "apply"
+	Audit Component = "audit"
+	CLI   Component = "cli"
 )
 
 // Config controls where logs are written and how they are rotated.
 type Config struct {
-	Dir    string
+	Dir      string
 	MaxBytes int64
-	Backups int
+	Backups  int
 }
 
 func (c Config) dir() string {

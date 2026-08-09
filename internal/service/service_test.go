@@ -13,10 +13,10 @@ import (
 )
 
 type mockEnforcer struct {
-	caps      policy.Capabilities
-	applyErr  error
-	hash      string
-	hashErr   error
+	caps        policy.Capabilities
+	applyErr    error
+	hash        string
+	hashErr     error
 	simulateErr error
 }
 
