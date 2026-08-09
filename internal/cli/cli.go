@@ -27,6 +27,7 @@ import (
 	"github.com/erkanrzgc/firewall/internal/policy"
 	"github.com/erkanrzgc/firewall/internal/service"
 	"github.com/erkanrzgc/firewall/internal/store"
+	"github.com/erkanrzgc/firewall/internal/tui"
 	"gopkg.in/yaml.v3"
 )
 
@@ -44,23 +45,40 @@ const (
 const Version = "0.1.0-dev"
 
 type CLI struct {
+	stdin    io.Reader
 	stdout   io.Writer
 	stderr   io.Writer
 	format   string
 	state    string
 	enforcer string
+
+	menuTerminal menuTerminal
+	menuRunner   childRunner
 }
 
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	c := &CLI{stdout: stdout, stderr: stderr, format: "table", state: defaultStatePath(), enforcer: "audit"}
+	return RunIO(ctx, args, os.Stdin, stdout, stderr)
+}
+
+// RunIO is the fully injected entry point used by interactive frontends and
+// tests. Run retains the stable public signature and supplies os.Stdin.
+func RunIO(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	c := &CLI{stdin: stdin, stdout: stdout, stderr: stderr, format: "table", state: defaultStatePath(), enforcer: "audit"}
+	c.ensureInteractiveDefaults()
 	remaining, err := c.globalFlags(args)
 	if err != nil {
 		return c.fail(ExitInvalidInput, err)
 	}
 	if len(remaining) == 0 {
-		return c.runMenu(ctx)
+		if !c.hasDashboardTerminal() {
+			c.usage()
+			return ExitInvalidInput
+		}
+		return c.dashboard(ctx)
 	}
 	switch remaining[0] {
+	case "dashboard":
+		return c.dashboard(ctx)
 	case "menu":
 		return c.runMenu(ctx)
 	case "version":
@@ -95,6 +113,43 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	default:
 		return c.fail(ExitInvalidInput, fmt.Errorf("unknown command %q", remaining[0]))
 	}
+}
+
+func (c *CLI) ensureInteractiveDefaults() {
+	if c.stdin == nil {
+		c.stdin = os.Stdin
+	}
+	if c.menuTerminal == nil {
+		c.menuTerminal = systemMenuTerminal{}
+	}
+	if c.menuRunner == nil {
+		c.menuRunner = execChildRunner{}
+	}
+}
+
+func (c *CLI) hasTerminalInput() bool {
+	c.ensureInteractiveDefaults()
+	fd, ok := descriptor(c.stdin)
+	return ok && c.menuTerminal.IsTerminal(fd)
+}
+
+func (c *CLI) hasDashboardTerminal() bool {
+	if !c.hasTerminalInput() {
+		return false
+	}
+	fd, ok := descriptor(c.stdout)
+	return ok && c.menuTerminal.IsTerminal(fd)
+}
+
+func (c *CLI) dashboard(ctx context.Context) int {
+	if !c.hasDashboardTerminal() {
+		return c.fail(ExitInvalidInput, fmt.Errorf("dashboard requires a terminal"))
+	}
+	err := tui.Run(ctx, tui.Options{State: c.state, Enforcer: c.enforcer, Input: c.stdin, Output: c.stdout})
+	if err != nil {
+		return c.errorCode(err)
+	}
+	return ExitOK
 }
 
 func (c *CLI) globalFlags(args []string) ([]string, error) {
@@ -732,17 +787,7 @@ func (c *CLI) restore(ctx context.Context, args []string) int {
 	if *source == "" {
 		return c.fail(ExitInvalidInput, fmt.Errorf("usage: restore --source FILE"))
 	}
-	// Validate the backup is a readable SQLite database before replacing state.
-	probe, err := store.Open(*source, store.Options{})
-	if err != nil {
-		return c.fail(ExitInvalidInput, fmt.Errorf("invalid backup database: %w", err))
-	}
-	if _, err := probe.Status(ctx); err != nil {
-		_ = probe.Close()
-		return c.fail(ExitInvalidInput, fmt.Errorf("backup is not a valid firewall state database: %w", err))
-	}
-	_ = probe.Close()
-	if err := os.Rename(*source, c.state); err != nil {
+	if err := store.RestoreFile(ctx, *source, c.state); err != nil {
 		return c.errorCode(err)
 	}
 	// Open the restored store once to initialize any missing schema.
@@ -931,10 +976,11 @@ func (c *CLI) fail(code int, err error) int {
 }
 
 func (c *CLI) usage() {
-	_, _ = fmt.Fprintln(c.stdout, `Usage: firewall-cli [--output table|json|yaml] [--state PATH] [--enforcer audit|nftables] COMMAND
+	_, _ = fmt.Fprintln(c.stdout, `Usage: firewall-cli [--output table|json|yaml] [--state PATH] [--enforcer audit|nftables] [COMMAND]
 
 Commands:
-  menu                           Open interactive menu (default when no args)
+  dashboard                      Open the full terminal dashboard (default on a TTY)
+  menu                           Open the simple interactive menu
   doctor                         Check runtime prerequisites
   status                         Show revision and confirmation state
   capabilities                   Show probed platform capabilities

@@ -1,35 +1,78 @@
 package cli
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/term"
 )
 
-var menuTermFD int
-var menuTermState *term.State
+type menuTerminal interface {
+	IsTerminal(int) bool
+	MakeRaw(int) (*term.State, error)
+	Restore(int, *term.State) error
+}
 
-func (c *CLI) runMenu(ctx context.Context) int {
-	fd := int(os.Stdin.Fd())
-	if !term.IsTerminal(fd) {
-		fmt.Fprintln(c.stderr, "interactive menu requires a terminal")
+type systemMenuTerminal struct{}
+
+func (systemMenuTerminal) IsTerminal(fd int) bool                  { return term.IsTerminal(fd) }
+func (systemMenuTerminal) MakeRaw(fd int) (*term.State, error)     { return term.MakeRaw(fd) }
+func (systemMenuTerminal) Restore(fd int, state *term.State) error { return term.Restore(fd, state) }
+
+type childRunner interface {
+	Run(context.Context, string, []string, io.Reader, io.Writer, io.Writer) error
+}
+
+type execChildRunner struct{}
+
+func (execChildRunner) Run(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	name = siblingBinary(name)
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+	return cmd.Run()
+}
+
+type menuSession struct {
+	cli      *CLI
+	fd       int
+	original *term.State
+	raw      bool
+	reader   *bufio.Reader
+}
+
+func (c *CLI) runMenu(ctx context.Context) (code int) {
+	c.ensureInteractiveDefaults()
+	fd, ok := descriptor(c.stdin)
+	if !ok || !c.menuTerminal.IsTerminal(fd) {
+		_, _ = fmt.Fprintln(c.stderr, "interactive menu requires a terminal")
 		return ExitInvalidInput
 	}
-
-	state, err := term.MakeRaw(fd)
+	original, err := c.menuTerminal.MakeRaw(fd)
 	if err != nil {
-		fmt.Fprintln(c.stderr, "error:", err)
-		return ExitInternal
+		return c.fail(ExitInternal, fmt.Errorf("enter raw terminal mode: %w", err))
 	}
-	defer term.Restore(fd, state)
-	menuTermFD = fd
-	menuTermState = state
+	session := &menuSession{cli: c, fd: fd, original: original, raw: true, reader: bufio.NewReader(c.stdin)}
+	defer func() {
+		if session.raw {
+			if restoreErr := c.menuTerminal.Restore(fd, original); restoreErr != nil {
+				_, _ = fmt.Fprintln(c.stderr, "error: restore terminal mode:", restoreErr)
+				if code == ExitOK {
+					code = ExitInternal
+				}
+			}
+			session.raw = false
+		}
+	}()
 
 	items := []menuItem{
 		{label: "Apply Policy", desc: "upload and enforce a firewall policy"},
@@ -44,29 +87,45 @@ func (c *CLI) runMenu(ctx context.Context) int {
 
 	selected := 0
 	for {
-		clearTerm()
-		drawMenu(items, selected)
-
-		key := readKey()
+		if err := ctx.Err(); err != nil {
+			return ExitInterrupted
+		}
+		session.clear()
+		session.draw(items, selected)
+		key, err := session.readKey(ctx)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return ExitInterrupted
+			}
+			return c.fail(ExitInternal, err)
+		}
 		switch key {
 		case arrowUp:
-			if selected > 0 {
-				selected--
-			}
+			selected = max(0, selected-1)
 		case arrowDown:
-			if selected < len(items)-1 {
-				selected++
-			}
+			selected = min(len(items)-1, selected+1)
 		case keyEnter:
-			clearTerm()
-			drawMenu(items, selected)
-			fmt.Printf("\n─── %s ───\n\n", items[selected].label)
-			c.executeMenuItem(items[selected])
-			fmt.Println("\n─── done. Press any key to return to menu. ───")
-			readKey()
+			session.clear()
+			session.draw(items, selected)
+			_, _ = fmt.Fprintf(c.stdout, "\n─── %s ───\n\n", items[selected].label)
+			operationCode := session.execute(ctx, items[selected])
+			if operationCode == ExitInterrupted {
+				return operationCode
+			}
+			if operationCode == ExitOK {
+				_, _ = fmt.Fprintln(c.stdout, "\n─── completed. Press any key to return to menu. ───")
+			} else {
+				_, _ = fmt.Fprintf(c.stdout, "\n─── failed (exit %d). Press any key to return to menu. ───\n", operationCode)
+			}
+			if _, err := session.readKey(ctx); err != nil {
+				if ctx.Err() != nil {
+					return ExitInterrupted
+				}
+				return c.fail(ExitInternal, err)
+			}
 		case 'q', 'Q', keyCtrlC:
-			clearTerm()
-			fmt.Fprintln(c.stdout, "exited.")
+			session.clear()
+			_, _ = fmt.Fprintln(c.stdout, "exited.")
 			return ExitOK
 		}
 	}
@@ -78,164 +137,216 @@ type menuItem struct {
 }
 
 const (
-	arrowUp    = 1000 + iota
+	arrowUp = 1000 + iota
 	arrowDown
 	keyEnter
 	keyCtrlC
 )
 
-func readKey() int {
-	var buf [3]byte
-	n, _ := os.Stdin.Read(buf[:])
-	if n == 0 {
-		return 0
+func (s *menuSession) readKey(ctx context.Context) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
 	}
-	// Arrow keys: ESC [ A/B/C/D
-	if n == 3 && buf[0] == 27 && buf[1] == '[' {
-		switch buf[2] {
-		case 'A':
-			return arrowUp
-		case 'B':
-			return arrowDown
+	value, err := s.reader.ReadByte()
+	if err != nil {
+		return 0, err
+	}
+	if value == 0x1b {
+		second, err := s.reader.ReadByte()
+		if err != nil {
+			return int(value), nil
 		}
+		if second == '[' {
+			third, err := s.reader.ReadByte()
+			if err != nil {
+				return 0, err
+			}
+			switch third {
+			case 'A':
+				return arrowUp, nil
+			case 'B':
+				return arrowDown, nil
+			}
+		}
+		return int(value), nil
 	}
-	// Enter
-	if buf[0] == '\r' || buf[0] == '\n' {
-		return keyEnter
+	if value == '\r' || value == '\n' {
+		return keyEnter, nil
 	}
-	// Ctrl+C
-	if buf[0] == 3 {
-		return keyCtrlC
+	if value == 3 {
+		return keyCtrlC, nil
 	}
-	return int(buf[0])
+	return int(value), nil
 }
 
-func clearTerm() {
-	fmt.Print("\033[2J\033[H")
+func (s *menuSession) clear() {
+	_, _ = fmt.Fprint(s.cli.stdout, "\x1b[2J\x1b[H")
 }
 
-func drawMenu(items []menuItem, selected int) {
+func (s *menuSession) draw(items []menuItem, selected int) {
 	host, _ := os.Hostname()
 	who, _ := user.Current()
 	name := "unknown"
 	if who != nil {
 		name = who.Username
 	}
-	fmt.Printf("══════════════════════════════════════════════════════════════\n")
-	fmt.Printf("  FIREWALL CONTROL  |  %s@%s  |  %s\n", name, host, time.Now().Format("15:04:05"))
-	fmt.Printf("══════════════════════════════════════════════════════════════\n\n")
+	_, _ = fmt.Fprintln(s.cli.stdout, "══════════════════════════════════════════════════════════════")
+	_, _ = fmt.Fprintf(s.cli.stdout, "  FIREWALL CONTROL  |  %s@%s  |  %s\n", name, host, time.Now().Format("15:04:05"))
+	_, _ = fmt.Fprintln(s.cli.stdout, "══════════════════════════════════════════════════════════════")
+	_, _ = fmt.Fprintln(s.cli.stdout)
 	for i, item := range items {
 		if i == selected {
-			fmt.Printf(" \033[7m ▶ %s \033[0m  \033[2m%s\033[0m\n", item.label, item.desc)
+			_, _ = fmt.Fprintf(s.cli.stdout, " \x1b[7m ▶ %s \x1b[0m  \x1b[2m%s\x1b[0m\n", item.label, item.desc)
 		} else {
-			fmt.Printf("     %s   \033[2m%s\033[0m\n", item.label, item.desc)
+			_, _ = fmt.Fprintf(s.cli.stdout, "     %s   \x1b[2m%s\x1b[0m\n", item.label, item.desc)
 		}
 	}
-	fmt.Printf("\n══════════════════════════════════════════════════════════════\n")
-	fmt.Printf("  ↑↓ navigate  Enter select  Q quit  |  firewall v%s\n", Version)
+	_, _ = fmt.Fprintln(s.cli.stdout, "\n══════════════════════════════════════════════════════════════")
+	_, _ = fmt.Fprintf(s.cli.stdout, "  ↑↓ navigate  Enter select  Q quit  |  firewall v%s\n", Version)
 }
 
-func (c *CLI) executeMenuItem(item menuItem) {
+func (s *menuSession) execute(ctx context.Context, item menuItem) int {
 	switch item.label {
 	case "Apply Policy":
-		path := readLine("Policy file path: ")
+		path, err := s.readLine(ctx, "Policy file path: ")
+		if err != nil {
+			return menuErrorCode(err)
+		}
 		if path == "" {
 			path = "examples/workstation-audit.yaml"
 		}
-		enf := readLine("Enforcer (audit/nftables, default audit): ")
-		if enf == "" {
-			enf = "audit"
+		enforcerName, err := s.readLine(ctx, "Enforcer (audit/nftables, default audit): ")
+		if err != nil {
+			return menuErrorCode(err)
 		}
-		restoreTermThen(func() {
-			runAndPrint("firewall-cli", "--enforcer", enf, "policy", "apply", "--confirm", path)
-		})
+		if enforcerName == "" {
+			enforcerName = "audit"
+		}
+		return s.runCooked(ctx, "firewall-cli", "--enforcer", enforcerName, "policy", "apply", "--confirm", path)
 	case "Start Guard":
-		restoreTermThen(func() { runAndPrint("firewall-cli", "guard", "start") })
+		return s.runCooked(ctx, "firewall-cli", "guard", "start")
 	case "Stop Guard":
-		restoreTermThen(func() { runAndPrint("firewall-cli", "guard", "stop") })
+		return s.runCooked(ctx, "firewall-cli", "guard", "stop")
 	case "View Status":
-		restoreTermThen(func() {
-			runAndPrint("firewall-cli", "status")
-			fmt.Println()
-			runAndPrint("firewall-cli", "guard", "status")
-		})
+		code := s.runCooked(ctx, "firewall-cli", "status")
+		if code != ExitOK {
+			return code
+		}
+		_, _ = fmt.Fprintln(s.cli.stdout)
+		return s.runCooked(ctx, "firewall-cli", "guard", "status")
 	case "Live Monitor":
-		restoreTermThen(func() { runAndPrint("firewall-cli", "events", "tail", "--follow") })
+		return s.runCooked(ctx, "firewall-cli", "events", "tail", "--follow")
 	case "Backup State":
-		path := readLine("Backup path: ")
+		path, err := s.readLine(ctx, "Backup path: ")
+		if err != nil {
+			return menuErrorCode(err)
+		}
 		if path == "" {
 			path = "/tmp/firewall-backup.db"
 		}
-		restoreTermThen(func() { runAndPrint("firewall-cli", "backup", "--output", path) })
+		return s.runCooked(ctx, "firewall-cli", "backup", "--output", path)
 	case "Restore State":
-		path := readLine("Source path: ")
-		if path == "" {
-			fmt.Println("source path is required")
-			return
+		path, err := s.readLine(ctx, "Source path: ")
+		if err != nil {
+			return menuErrorCode(err)
 		}
-		restoreTermThen(func() { runAndPrint("firewall-cli", "restore", "--source", path) })
+		if path == "" {
+			_, _ = fmt.Fprintln(s.cli.stderr, "error: source path is required")
+			return ExitInvalidInput
+		}
+		return s.runCooked(ctx, "firewall-cli", "restore", "--source", path)
 	case "Shell":
-		term.Restore(menuTermFD, menuTermState)
 		shell := os.Getenv("SHELL")
 		if shell == "" {
 			shell = "/bin/sh"
 		}
-		cmd := exec.Command(shell)
-		cmd.Stdin = os.Stdin
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		_ = cmd.Run()
-		term.MakeRaw(menuTermFD)
+		return s.runCooked(ctx, shell)
 	}
+	return ExitInvalidInput
 }
 
-func restoreTermThen(fn func()) {
-	if menuTermState != nil {
-		term.Restore(menuTermFD, menuTermState)
+func (s *menuSession) runCooked(ctx context.Context, name string, args ...string) int {
+	if err := s.cli.menuTerminal.Restore(s.fd, s.original); err != nil {
+		_, _ = fmt.Fprintln(s.cli.stderr, "error: leave raw terminal mode:", err)
+		return ExitInternal
 	}
-	fn()
-	if menuTermState != nil {
-		term.MakeRaw(menuTermFD)
+	s.raw = false
+	runErr := s.cli.menuRunner.Run(ctx, name, args, s.cli.stdin, s.cli.stdout, s.cli.stderr)
+	_, rawErr := s.cli.menuTerminal.MakeRaw(s.fd)
+	if rawErr != nil {
+		_, _ = fmt.Fprintln(s.cli.stderr, "error: re-enter raw terminal mode:", rawErr)
+		return ExitInternal
 	}
+	s.raw = true
+	if runErr == nil {
+		return ExitOK
+	}
+	if errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) || ctx.Err() != nil {
+		return ExitInterrupted
+	}
+	var exitErr *exec.ExitError
+	if errors.As(runErr, &exitErr) {
+		return exitErr.ExitCode()
+	}
+	_, _ = fmt.Fprintln(s.cli.stderr, "error:", runErr)
+	return ExitInternal
 }
 
-func readLine(prompt string) string {
-	fmt.Print(prompt)
-	var input strings.Builder
-	var buf [1]byte
+func (s *menuSession) readLine(ctx context.Context, prompt string) (string, error) {
+	_, _ = fmt.Fprint(s.cli.stdout, prompt)
+	input := make([]rune, 0, 64)
 	for {
-		_, _ = os.Stdin.Read(buf[:])
-		if buf[0] == '\r' || buf[0] == '\n' {
-			fmt.Println()
-			return strings.TrimSpace(input.String())
+		if err := ctx.Err(); err != nil {
+			return "", err
 		}
-		if buf[0] == 127 || buf[0] == 8 {
-			if input.Len() > 0 {
-				str := input.String()
-				input.Reset()
-				input.WriteString(str[:len(str)-1])
-				fmt.Print("\b \b")
+		r, _, err := s.reader.ReadRune()
+		if err != nil {
+			return "", err
+		}
+		switch r {
+		case '\r', '\n':
+			_, _ = fmt.Fprintln(s.cli.stdout)
+			return strings.TrimSpace(string(input)), nil
+		case 127, 8:
+			if len(input) > 0 {
+				input = input[:len(input)-1]
+				_, _ = fmt.Fprint(s.cli.stdout, "\b \b")
 			}
-			continue
-		}
-		if buf[0] >= 32 {
-			input.WriteByte(buf[0])
-			fmt.Print(string(buf[0]))
+		default:
+			if r >= 32 && r != utf8.RuneError {
+				input = append(input, r)
+				_, _ = fmt.Fprint(s.cli.stdout, string(r))
+			}
 		}
 	}
 }
 
-func runAndPrint(name string, args ...string) {
-	exe, err := os.Executable()
-	if err == nil {
-		dir := strings.TrimSuffix(exe, "/firewall-cli")
-		candidate := dir + "/" + name
-		if _, err := os.Stat(candidate); err == nil {
-			name = candidate
-		}
+func menuErrorCode(err error) int {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return ExitInterrupted
 	}
-	cmd := exec.Command(name, args...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	_ = cmd.Run()
+	return ExitInternal
+}
+
+func descriptor(value any) (int, bool) {
+	provider, ok := value.(interface{ Fd() uintptr })
+	if !ok {
+		return 0, false
+	}
+	return int(provider.Fd()), true
+}
+
+func siblingBinary(name string) string {
+	if filepath.IsAbs(name) || strings.ContainsRune(name, filepath.Separator) {
+		return name
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return name
+	}
+	candidate := filepath.Join(filepath.Dir(executable), name)
+	if _, err := os.Stat(candidate); err == nil {
+		return candidate
+	}
+	return name
 }

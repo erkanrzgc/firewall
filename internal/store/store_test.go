@@ -175,3 +175,65 @@ func TestBackup(t *testing.T) {
 		t.Fatalf("backup policy invalid: %+v", revision)
 	}
 }
+
+func TestRestoreFileIsAtomicAndPreservesSource(t *testing.T) {
+	ctx := context.Background()
+	directory := t.TempDir()
+	sourcePath := filepath.Join(directory, "backup.db")
+	destinationPath := filepath.Join(directory, "state.db")
+
+	source, err := Open(sourcePath, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := int64(0)
+	if _, err := source.Apply(ctx, testPolicy(t), &expected, "restore-key", "restore-token", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	destination, err := Open(destinationPath, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := destination.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreFile(ctx, sourcePath, destinationPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(sourcePath); err != nil {
+		t.Fatalf("restore consumed source: %v", err)
+	}
+	restored, err := Open(destinationPath, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	status, err := restored.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.ActiveRevision != 1 {
+		t.Fatalf("restored status = %+v", status)
+	}
+	if err := RestoreFile(ctx, destinationPath, destinationPath); err == nil {
+		t.Fatal("same source and destination should be rejected")
+	}
+	missing := filepath.Join(directory, "missing.db")
+	if err := RestoreFile(ctx, missing, destinationPath); err == nil {
+		t.Fatal("missing backup should be rejected")
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("validation created a missing backup: %v", err)
+	}
+	invalid := filepath.Join(directory, "invalid.db")
+	if err := os.WriteFile(invalid, []byte("not sqlite"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreFile(ctx, invalid, destinationPath); err == nil {
+		t.Fatal("invalid backup should be rejected")
+	}
+}
