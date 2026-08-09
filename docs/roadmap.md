@@ -10,6 +10,18 @@
 - Linux TCP/UDP socket inventory and metadata-only packet observation.
 - Bounded single-target TCP connect scan.
 - Draft protobuf v1 contract.
+- Full-screen terminal dashboard with four themes and direct service/store
+  operations.
+- Persistent, resizable Unix PTY terminal with VT emulation, scrollback,
+  interactive applications, child mouse forwarding, and root-shell consent.
+
+## Terminal portability and hardening — next
+
+- Manual compatibility matrix for Bash, Zsh, `vim`, `less`, `top`/`htop`,
+  common terminal emulators, SSH, and tmux.
+- Native embedded terminal implementation for non-Unix platforms; the current
+  dashboard displays an explicit unsupported message there.
+- Accessibility review for palettes, focus indicators, and keyboard-only use.
 
 ## Native host enforcement — next
 

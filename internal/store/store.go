@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -130,6 +131,102 @@ func (s *Store) Backup(ctx context.Context, destination string) error {
 	}
 	if _, err := s.db.ExecContext(ctx, "VACUUM INTO ?", destination); err != nil {
 		return fmt.Errorf("backup database: %w", err)
+	}
+	return nil
+}
+
+// RestoreFile validates and atomically copies a backup database into
+// destination. The source remains intact. Callers must close any Store that
+// has destination open before invoking this function, then reopen it after
+// success.
+func RestoreFile(ctx context.Context, source, destination string) error {
+	if source == "" || destination == "" {
+		return fmt.Errorf("source and destination paths are required")
+	}
+	sourceAbs, err := filepath.Abs(source)
+	if err != nil {
+		return err
+	}
+	destinationAbs, err := filepath.Abs(destination)
+	if err != nil {
+		return err
+	}
+	if sourceAbs == destinationAbs {
+		return fmt.Errorf("backup source and state destination must differ")
+	}
+	if err := validateBackupFile(ctx, source); err != nil {
+		return err
+	}
+
+	input, err := os.Open(source)
+	if err != nil {
+		return fmt.Errorf("open backup source: %w", err)
+	}
+	defer input.Close()
+	if err := os.MkdirAll(filepath.Dir(destination), 0o750); err != nil {
+		return fmt.Errorf("create state directory: %w", err)
+	}
+	temporary, err := os.CreateTemp(filepath.Dir(destination), ".firewall-restore-*")
+	if err != nil {
+		return fmt.Errorf("create restore staging file: %w", err)
+	}
+	temporaryPath := temporary.Name()
+	defer os.Remove(temporaryPath)
+	if err := temporary.Chmod(0o600); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if _, err := io.Copy(temporary, input); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("copy backup database: %w", err)
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("sync restored database: %w", err)
+	}
+	if err := temporary.Close(); err != nil {
+		return fmt.Errorf("close restored database: %w", err)
+	}
+	if err := validateBackupFile(ctx, temporaryPath); err != nil {
+		return fmt.Errorf("validate staged database: %w", err)
+	}
+	// A cleanly closed SQLite WAL normally removes these. Remove stale
+	// sidecars so they cannot be associated with the replacement database.
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if err := os.Remove(destination + suffix); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove stale SQLite sidecar: %w", err)
+		}
+	}
+	if err := os.Rename(temporaryPath, destination); err != nil {
+		return fmt.Errorf("replace state database: %w", err)
+	}
+	return nil
+}
+
+func validateBackupFile(ctx context.Context, path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("stat backup database: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return fmt.Errorf("backup database must be a non-empty regular file")
+	}
+	dsn := "file:" + filepath.ToSlash(path) + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return fmt.Errorf("open backup database read-only: %w", err)
+	}
+	defer db.Close()
+	var active, lastKnownGood int64
+	if err := db.QueryRowContext(ctx, "SELECT active_revision, last_known_good_revision FROM state WHERE singleton = 1").Scan(&active, &lastKnownGood); err != nil {
+		return fmt.Errorf("validate backup state schema: %w", err)
+	}
+	var integrity string
+	if err := db.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&integrity); err != nil {
+		return fmt.Errorf("check backup database integrity: %w", err)
+	}
+	if integrity != "ok" {
+		return fmt.Errorf("backup database integrity check: %s", integrity)
 	}
 	return nil
 }

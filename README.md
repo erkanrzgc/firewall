@@ -47,7 +47,7 @@ a full audit trail.
 | **Dynamic guard** | fail2ban-style source blocking — tails journald and log files, scores offenders, bans via kernel-timeout sets |
 | **Network visibility** | Socket inventory, bounded TCP connect scan, metadata-only packet observation (no payloads) |
 | **Operational tooling** | `stats`, `backup` / `restore`, systemd units, single-command install |
-| **Terminal dashboard** | Mouse + keyboard TUI with live status, stats, events, bans; 4 themes |
+| **Terminal dashboard** | Mouse + keyboard TUI with live status, stats, events, bans, 4 themes, and a persistent real PTY shell |
 | **Structured logging** | Rotating JSON logs to `/var/log/firewall/` + journald |
 | **Local console** | Optional loopback-only web UI with bootstrap token, CSRF, and strict CSP |
 
@@ -181,10 +181,13 @@ Or as a daemon: `sudo systemctl enable --now firewall-guard`.
 
 Read commands support `--output table|json|yaml`. Global flags: `--state PATH`
 selects the SQLite database, `--enforcer audit|nftables` selects the backend
-(also honor `FIREWALL_ENFORCER`).
+(`audit` by default).
 
 | Command | Purpose |
 |---|---|
+| *(no command)* | Open the dashboard when stdin is a TTY; otherwise print usage and exit 2 |
+| `dashboard` | Open the full terminal dashboard |
+| `menu` | Open the smaller keyboard-driven menu |
 | `doctor` | Check runtime prerequisites |
 | `status` | Show revision and confirmation state |
 | `capabilities` | Report probed platform capabilities |
@@ -195,12 +198,11 @@ selects the SQLite database, `--enforcer audit|nftables` selects the backend
 | `policy export` | Export the active or selected revision |
 | `events tail` | Read bounded audit events |
 | `stats` | Show per-rule kernel counters (nftables) |
-| `guard status\|unban` | Inspect and manage dynamic bans |
+| `guard start\|stop\|status\|unban` | Start/stop the guard and manage dynamic bans |
 | `backup\|restore` | Snapshot and restore the state database |
 | `inspect ports` | List local TCP/UDP sockets |
 | `inspect packets` | Capture packet metadata only (Linux) |
 | `scan` | Bounded TCP connect scan of one target |
-| `dashboard` | Open the terminal dashboard (mouse + keyboard, 4 themes) |
 | `ui` | Launch the optional local web console |
 | `version` | Print version |
 
@@ -283,37 +285,49 @@ firewall-cli scan --target 192.0.2.10 --ports 22,80,443,8000-8010
 
 ## Terminal dashboard
 
-`firewall-cli dashboard` opens a full-screen terminal UI with mouse and
-keyboard support, modeled on the DDoS toolkit's Textual interface:
+Run `firewall-cli` on a TTY, or use `firewall-cli dashboard` explicitly, to
+open the full-screen mouse and keyboard UI. `firewall-cli menu` retains the
+smaller menu. An argsless invocation through a pipe does not try to enter raw
+mode: it prints usage and exits with code 2.
 
 ```
- FIREWALL DASHBOARD                                                        15:14:01
-   nftables enforcer   ·   revision 3   ·   enforced
-╭──────────────────────────────────╮╭───────────────────────────────────────╮
-│   STATUS                         ││   LIVE LOG                             │
-│ Revision:  3                     ││ 15:14:01  policy.apply    notice       │
-│ Last known:  3                   ││ 15:14:01  policy.drift    warning      │
-│ Drift:  OK                       ││                                        │
-│ Guard bans:  3                   ││                                        │
-│   STATS                          ││                                        │
-│   allow-https     1234 pkts      ││                                        │
-│   BANS                           ││                                        │
-│   1.2.3.4                        ││                                        │
-╰──────────────────────────────────╯╰───────────────────────────────────────╯
- [Tab] switch   [F] theme   [Q] quit                                    2 events
+ FIREWALL CONTROL CENTRE  nftables                         dark  15:14:01
+ Apply  Guard Start  Guard Stop  Status  Events  Stats  Backup  Restore
+╭──────────────────────────────────────────────────────────────────────────╮
+│ POLICY STATUS   revision 3 · last known good 3 · confirmation none       │
+╰──────────────────────────────────────────────────────────────────────────╯
+┌ TERMINAL · FOCUSED (Ctrl+] dashboard)────────────────────────── [□] [×] ┐
+│$ vim /etc/firewall/policy.yaml                                           │
+│                                                                          │
+└──────────────────────────────────────────────────────────────────────────┘
 ```
 
 | Key / input | Action |
 |---|---|
-| `Tab` | Toggle between stats and live log panels |
-| `↑` / `↓` / mouse wheel | Scroll the live log |
-| Mouse left click | Select panel (left half = stats, right half = log) |
+| `←` / `→` / `Tab`, then `Enter` | Select and run a dashboard action |
+| `T` | Show and focus the embedded terminal |
 | `F` | Cycle theme (dark → light → neon → matrix) |
-| `Q` / `Ctrl+C` | Quit |
+| `Q` / `Ctrl+C` | Quit while the dashboard has focus |
+| `Ctrl+]` | Return from terminal focus to dashboard focus |
+| Terminal mouse wheel | Scroll terminal history unless the child requested mouse reporting |
+| Drag terminal title bar | Resize the docked terminal to a minimum of 6 rows |
+| `□` / `×` | Maximize/restore or hide the terminal panel |
+| `R` | Restart a shell that exited |
 
-The dashboard polls the state store, nftables counters, and guard bans every
-250 ms, and keeps the live log scrolled to the newest event. Panels degrade
-gracefully when nftables or root privileges are unavailable.
+The terminal is a persistent Unix PTY running `$SHELL` (or `/bin/sh`) in the
+dashboard's working directory with `TERM=xterm-256color`. Shell built-ins,
+pipes, redirection, Unicode, ANSI colors, alternate-screen programs such as
+`vim`, and interactive tools such as `less` and `top` work normally. Hiding
+the panel preserves the shell and its current command. Outer-terminal resize
+events update both the VT grid and PTY winsize.
+
+When the child enables xterm mouse modes 1000/1002/1003 and 1006, mouse events
+inside the terminal are forwarded to it. Terminal chrome is never forwarded.
+When the dashboard runs with effective UID 0, every new PTY requires a visible
+`ROOT SHELL` confirmation; there is no automatic elevation. Closing the
+dashboard hangs up the shell process group and forcibly cleans it up after a
+short grace period. On platforms without Unix PTYs, the dashboard remains
+available and the terminal panel reports that it is unsupported.
 
 ## Logging
 
