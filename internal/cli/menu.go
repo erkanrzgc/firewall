@@ -284,7 +284,10 @@ func (s *menuSession) runCooked(ctx context.Context, name string, args ...string
 	if errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) || ctx.Err() != nil {
 		return ExitInterrupted
 	}
-	var exitErr *exec.ExitError
+	var exitErr interface {
+		error
+		ExitCode() int
+	}
 	if errors.As(runErr, &exitErr) {
 		return exitErr.ExitCode()
 	}

@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"os/exec"
 	"strings"
 	"testing"
 
@@ -45,6 +44,11 @@ type recordingRunner struct {
 	err            error
 }
 
+type childExitError int
+
+func (e childExitError) Error() string { return "child exited" }
+func (e childExitError) ExitCode() int { return int(e) }
+
 func (r *recordingRunner) Run(_ context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	r.stdin, r.stdout, r.stderr = stdin, stdout, stderr
 	r.name, r.args = name, append([]string(nil), args...)
@@ -71,8 +75,7 @@ func TestMenuChildExitCodeAndStdioPropagation(t *testing.T) {
 	input := &fdReader{bytes.NewReader(nil)}
 	var stdout, stderr bytes.Buffer
 	terminalControl := &fakeMenuTerminal{terminal: true}
-	exitErr := exec.Command("/bin/sh", "-c", "exit 7").Run()
-	runner := &recordingRunner{err: exitErr}
+	runner := &recordingRunner{err: childExitError(7)}
 	c := &CLI{stdin: input, stdout: &stdout, stderr: &stderr, menuTerminal: terminalControl, menuRunner: runner}
 	s := &menuSession{cli: c, fd: 42, original: &term.State{}, raw: true, reader: bufioReader(input)}
 	code := s.runCooked(context.Background(), "firewall-cli", "status")
